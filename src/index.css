@@ -32,3 +32,12 @@ body {
 [data-dark="true"] > svg > * {
   opacity: 0;
 }
+
+/* The menu control the game controller has highlighted */
+[data-pad="true"] :is(button, select):focus {
+  outline: 3px solid var(--color-ink);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 9px var(--color-amber);
+  position: relative;
+  z-index: 1;
+}

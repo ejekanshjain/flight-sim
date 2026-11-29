@@ -19,6 +19,7 @@ import {
   MISSIONS,
   type Mission,
   type MissionCategory,
+  type Objective,
   passedMissions,
   type Rescue
 } from '../game/missions'
@@ -27,7 +28,7 @@ import type { FlightSim } from '../sim/flight-sim'
 import { CHARGE_MARKS } from '../world/demolition'
 import { AIRPORTS } from '../world/island'
 import { distanceText, goalDirection, goalDistance } from './Goal'
-import { Key } from './Hud'
+import { KeyText, usePrompts } from './Keys'
 import { setText, useTelemetry } from './telemetry'
 
 const FOCUS =
@@ -58,21 +59,10 @@ const CATEGORY_NOTES: Record<MissionCategory, string> = {
   Helicopter: 'The Black Hawk: hovering, rooftop pads, rescues at sea, and a demolition.'
 }
 
-/** Mission text with keys in square brackets drawn as key caps. */
-export function KeyText({ text }: { text: string }) {
-  const parts = text.split(/(\[[^\]]+\])/)
-  return (
-    <>
-      {parts.map((part, i) =>
-        part.startsWith('[') && part.endsWith(']') ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the parts of a sentence never reorder
-          <Key key={i}>{part.slice(1, -1)}</Key>
-        ) : (
-          part
-        )
-      )}
-    </>
-  )
+/** A step, worded for the controls in use. */
+function ObjectiveText({ objective }: { objective: Objective }) {
+  const pad = usePrompts() === 'ps5'
+  return <KeyText text={(pad && objective.padText) || objective.text} />
 }
 
 const aircraftName = (mission: Mission) =>
@@ -82,6 +72,7 @@ function Button(props: { onClick: () => void; primary?: boolean; children: React
   return (
     <button
       type="button"
+      data-primary={props.primary}
       onClick={props.onClick}
       className={`${FOCUS} border-ink rounded-sm border-2 px-4 py-2 text-left text-lg font-bold ${
         props.primary ? 'bg-ink text-paper hover:bg-ink/85' : 'text-ink hover:bg-ink/10'
@@ -162,13 +153,15 @@ function Briefing({ mission, passed }: { mission: Mission; passed: boolean }) {
           {passed && ' · Passed'}
         </p>
         <h2 className="text-2xl leading-tight font-bold">{mission.title}</h2>
-        <p className="mt-1 leading-snug">{mission.briefing}</p>
+        <p className="mt-1 leading-snug">
+          <KeyText text={mission.briefing} />
+        </p>
         {extra && <p className="mt-1 text-sm font-bold">Conditions: {extra}.</p>}
       </div>
       <ol className="border-ink/25 list-decimal space-y-0.5 border-y py-2 pl-6 text-sm leading-snug">
         {mission.objectives.map(objective => (
           <li key={objective.text}>
-            <KeyText text={objective.text} />
+            <ObjectiveText objective={objective} />
           </li>
         ))}
       </ol>
@@ -270,7 +263,7 @@ export function MissionCard({ mission }: { mission: Mission }) {
             }}
             className="data-[done=true]:line-through data-[done=true]:opacity-45 data-[next=true]:font-bold"
           >
-            <KeyText text={objective.text} />
+            <ObjectiveText objective={objective} />
           </li>
         ))}
       </ol>
@@ -330,7 +323,8 @@ function RescuePanel({ rescue }: { rescue: Rescue }) {
           text = `Too high for the winch: come down below ${Math.round(HOIST_HIGH * FEET_PER_METRE)} ft.`
         } else if (wheels < HOIST_LOW) {
           text = `Too low: climb above ${Math.round(HOIST_LOW * FEET_PER_METRE)} ft.`
-        } else if (sim.groundSpeed > 3) text = 'Drifting: let go of the keys to steady the hover.'
+        } else if (sim.groundSpeed > 3)
+          text = 'Drifting: let go of the controls to steady the hover.'
         setText(hint.current, text)
       },
       [rescue]
@@ -349,7 +343,7 @@ const SLING_HINTS: Record<HoverFault, string> = {
   far: 'Out of reach of the sling: hover right over the green mark.',
   high: `Too high for the sling: come down below ${Math.round(SLING_HIGH * FEET_PER_METRE)} ft.`,
   low: `Too low: climb above ${Math.round(SLING_LOW * FEET_PER_METRE)} ft.`,
-  drifting: 'Drifting: let go of the keys to steady the hover.',
+  drifting: 'Drifting: let go of the controls to steady the hover.',
   landed: 'The sling works only from a hover: lift off.'
 }
 
@@ -555,7 +549,7 @@ const COACH_TONES: Record<Exclude<Advice['tone'], 'status'>, string> = {
 
 /**
  * Live landing advice under the steps or checklist, in free flight and missions alike: which
- * key to press, and how, from the final approach to the stop. It shows only when there is
+ * control to use, and how, from the final approach to the stop. It shows only when there is
  * something to do, and Settings can turn it off.
  */
 export function CoachCard() {

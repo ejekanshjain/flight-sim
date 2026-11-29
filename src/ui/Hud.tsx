@@ -1,7 +1,8 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Vector3 } from 'three'
-import { game, useGame, WIND_FROM, WIND_SPEEDS } from '../game/game'
+import { game, promptsFor, useGame, WIND_FROM, WIND_SPEEDS } from '../game/game'
 import { runwayFocus } from '../game/look'
+import { buttonsFor, promptText } from '../game/prompts'
 import type { AircraftSpec } from '../sim/aircraft'
 import { type Controls, DUMP_FLOOR, type FlightSim } from '../sim/flight-sim'
 import { AIRPORTS, outside } from '../world/island'
@@ -18,6 +19,7 @@ import {
 import { EngineDisplay, HeadUpDisplay, NavigationDisplay, PrimaryFlightDisplay } from './Glass'
 import { GoalMarker, HoverDisplay } from './Goal'
 import { ApproachCard, BankIndicator, GpwsAlert } from './Guidance'
+import { Key, usePrompts } from './Keys'
 import { MiniMap } from './MiniMap'
 import { BombPanel, CoachCard, MissionCard } from './Missions'
 import { flightModes } from './modes'
@@ -355,9 +357,10 @@ function GearAndFuel({ spec }: { spec: AircraftSpec }) {
   )
 }
 
-/** Fuel dump switch beside the fuel gauge, lit while fuel streams overboard. Also the - key. */
+/** Fuel dump switch beside the fuel gauge, lit while fuel streams overboard. Also the - key or its PS5 buttons. */
 function DumpButton() {
   const button = useRef<HTMLButtonElement>(null)
+  const hint = buttonsFor('-', usePrompts()).join(' ')
   useTelemetry(
     useCallback((sim: FlightSim, controls: Controls) => {
       if (!button.current) return
@@ -369,7 +372,7 @@ function DumpButton() {
     <button
       ref={button}
       type="button"
-      title="Fuel dump (-)"
+      title={`Fuel dump (${hint})`}
       // Keep keyboard focus on the game so Space still brakes
       onMouseDown={event => event.preventDefault()}
       onClick={() => {
@@ -377,7 +380,7 @@ function DumpButton() {
       }}
       className="border-panel-edge bg-bezel text-marking/70 hover:bg-panel-edge data-[on=true]:border-amber data-[on=true]:text-amber pointer-events-auto rounded-sm border px-1.5 py-0.5 text-[10px] font-bold tracking-wide data-[dumping=true]:animate-pulse"
     >
-      Dump Fuel <span className="font-normal opacity-60">-</span>
+      Dump Fuel <span className="font-normal opacity-60">{hint}</span>
     </button>
   )
 }
@@ -490,11 +493,20 @@ type Step = {
   done?: (sim: FlightSim, controls: Controls) => boolean
 }
 
+// One controller button does both first steps, and a second press would stop the engines again
+const PAD_START = (
+  <>
+    Press <Key>I</Key> once for the battery, the fuel supply, and the engines.
+  </>
+)
+
 /** Takeoff and landing steps for a helicopter: no runway, just up and down from a hover. */
-function rotorSteps(spec: AircraftSpec): { takeoff: Step[]; landing: Step[] } {
+function rotorSteps(spec: AircraftSpec, pad: boolean): { takeoff: Step[]; landing: Step[] } {
   const takeoff: Step[] = [
     {
-      text: (
+      text: pad ? (
+        PAD_START
+      ) : (
         <>
           Press <Key>O</Key> for battery power, then <Key>U</Key> for the fuel pumps.
         </>
@@ -502,7 +514,11 @@ function rotorSteps(spec: AircraftSpec): { takeoff: Step[]; landing: Step[] } {
       done: (_, controls) => controls.battery && controls.fuelPumps
     },
     {
-      text: (
+      text: pad ? (
+        <>
+          With the engines started by <Key>I</Key>, wait for the rotor to reach 100%.
+        </>
+      ) : (
         <>
           Press <Key>I</Key> to start both engines, and wait for the rotor to reach 100%.
         </>
@@ -528,8 +544,8 @@ function rotorSteps(spec: AircraftSpec): { takeoff: Step[]; landing: Step[] } {
     {
       text: (
         <>
-          Tilt with the arrows and turn on the spot with <Key>A</Key> and <Key>D</Key>. <Key>Q</Key>{' '}
-          holds a cruise speed hands off.
+          Tilt with <Key>Arrows</Key> and turn on the spot with <Key>A</Key> and <Key>D</Key>.{' '}
+          <Key>Q</Key> holds a cruise speed hands off.
         </>
       ),
       done: (_, controls) => controls.trim < -0.3
@@ -539,8 +555,8 @@ function rotorSteps(spec: AircraftSpec): { takeoff: Step[]; landing: Step[] } {
     {
       text: (
         <>
-          Press <Key>E</Key> until the speed hold reads Hover, and let go of the arrows to slow
-          down.
+          Press <Key>E</Key> until the speed hold reads Hover, and let go of <Key>Arrows</Key> to
+          slow down.
         </>
       ),
       done: (sim, controls) => controls.trim > -0.05 && sim.groundSpeed < 3
@@ -702,8 +718,9 @@ function switches(sim: FlightSim, controls: Controls) {
 
 /** Takeoff steps before the first flight, landing steps when low and slowing down or back on the ground. */
 function Checklists({ spec }: { spec: AircraftSpec }) {
+  const pad = usePrompts() === 'ps5'
   const { takeoff, landing } = useMemo(() => {
-    if (spec.rotor) return rotorSteps(spec)
+    if (spec.rotor) return rotorSteps(spec, pad)
     const airliner = spec.shape.type === 'airliner'
     // Concorde's lever droops the nose instead of lowering flaps
     const nose = spec.flapName === 'Nose'
@@ -711,7 +728,9 @@ function Checklists({ spec }: { spec: AircraftSpec }) {
     const flaps = spec.autoFlaps ? 0 : spec.flapLabels.length - 1
     const takeoffSteps: (Step | false)[] = [
       {
-        text: (
+        text: pad ? (
+          PAD_START
+        ) : (
           <>
             Press <Key>O</Key> for battery power, then <Key>U</Key> for the fuel{' '}
             {spec.panel === 'dials' ? 'valve' : 'pumps'}.
@@ -720,7 +739,12 @@ function Checklists({ spec }: { spec: AircraftSpec }) {
         done: (_, controls) => controls.battery && controls.fuelPumps
       },
       {
-        text: (
+        text: pad ? (
+          <>
+            With <Key>I</Key> pressed once, wait for{' '}
+            {spec.engineCount > 1 ? 'every engine' : 'the engine'} to start.
+          </>
+        ) : (
           <>
             Press <Key>I</Key> to start{' '}
             {spec.engineCount > 1 ? (
@@ -898,7 +922,7 @@ function Checklists({ spec }: { spec: AircraftSpec }) {
       }
     ]
     return { takeoff: takeoffSteps.filter(step => step !== false), landing: landingSteps }
-  }, [spec])
+  }, [spec, pad])
 
   const beforeFlight = useCallback((sim: FlightSim) => parked(sim) && !game.hasFlown, [])
   const arriving = useCallback(
@@ -919,7 +943,7 @@ function Checklists({ spec }: { spec: AircraftSpec }) {
 }
 
 /** Says what the autopilot does now that its modes changed. */
-function modeNotice() {
+function modeNotice(pad: boolean) {
   const { autopilot } = game.pilot
   const lateral = {
     HDG: 'flying the heading knob',
@@ -928,7 +952,7 @@ function modeNotice() {
   }[autopilot.lateral]
   const vertical = {
     ALT: 'holding altitude',
-    VS: 'at the set climb rate. The bracket keys change it',
+    VS: pad ? 'at the set climb rate' : 'at the set climb rate. The bracket keys change it',
     FLCH: 'changing level at the set speed',
     VNAV: 'on the planned climb and descent',
     APP: 'on the glide path'
@@ -1007,9 +1031,9 @@ function Notices({ spec }: { spec: AircraftSpec }) {
         } else if (now.switched !== was.switched) {
           notice = engineNotice(now.switched, was.switched)
           const starting = now.switched.includes('1')
-          if (starting && !sim.powered) notice = 'No power to start: press O for the battery'
+          if (starting && !sim.powered) notice = 'No power to start: press [O] for the battery'
           else if (starting && !controls.fuelPumps)
-            notice = `No fuel to start: press U for the fuel ${spec.panel === 'dials' ? 'valve' : 'pumps'}`
+            notice = `No fuel to start: press [U] for the fuel ${spec.panel === 'dials' ? 'valve' : 'pumps'}`
         } else if (now.running !== was.running) {
           const started = [...now.running].findIndex(
             (on, i) => on === '1' && was.running[i] === '0'
@@ -1080,15 +1104,17 @@ function Notices({ spec }: { spec: AircraftSpec }) {
                 : `Passing waypoint, next ${fix.name}`
         } else if (now.autopilot !== was.autopilot) {
           notice = now.autopilot
-            ? 'Autopilot on: arrow keys turn the heading and altitude knobs'
+            ? 'Autopilot on: turn the heading and altitude knobs with [Arrows]'
             : 'Autopilot off'
         } else if (now.modes !== was.modes && now.modes) {
-          notice = modeNotice()
+          notice = modeNotice(promptsFor(game.getState()) === 'ps5')
         } else if (now.autothrottle !== was.autothrottle) {
-          notice = now.autothrottle ? 'Autothrottle on: W and S set the speed' : 'Autothrottle off'
+          notice = now.autothrottle
+            ? 'Autothrottle on: set the speed with [W] and [S]'
+            : 'Autothrottle off'
         }
         if (notice) {
-          setText(box.current, notice)
+          setText(box.current, promptText(notice, promptsFor(game.getState())))
           box.current.hidden = false
           hideAt.current = performance.now() + 2600
         } else if (performance.now() > hideAt.current) box.current.hidden = true
@@ -1122,6 +1148,7 @@ function LookHint() {
     useCallback((sim: FlightSim) => {
       if (!box.current) return
       const { look } = game
+      const prompts = promptsFor(game.getState())
       let text = ''
       if (game.getState().status === 'flying' && !game.getState().bombsight) {
         const where = `${look.yaw} ${look.pitch} ${look.distance} ${look.fov}`
@@ -1131,8 +1158,17 @@ function LookHint() {
         }
         if (look.focus === 'runway') {
           const end = runwayFocus(sim.position.x, sim.position.z, game.nav.approach, touchdown)
-          text = `Watching runway ${end.designator} at ${end.airport.code}. Press / to look ahead`
-        } else if (look.focus === 'free' && look.moved && performance.now() < hideAt.current)
+          text = promptText(
+            `Watching runway ${end.designator} at ${end.airport.code}. Press [/] to look ahead`,
+            prompts
+          )
+        } else if (
+          // Letting go of the D-pad already looks ahead
+          prompts === 'keyboard' &&
+          look.focus === 'free' &&
+          look.moved &&
+          performance.now() < hideAt.current
+        )
           text = 'Double-click to look ahead again'
       }
       setText(box.current, text)
@@ -1161,14 +1197,6 @@ function GlassScreens({ children }: { children: ReactNode }) {
     <div ref={box} className="contents">
       {children}
     </div>
-  )
-}
-
-export function Key({ children }: { children: string }) {
-  return (
-    <kbd className="border-ink/40 inline-block min-w-5 rounded-sm border bg-white/60 px-1 text-center font-sans text-xs leading-5">
-      {children}
-    </kbd>
   )
 }
 

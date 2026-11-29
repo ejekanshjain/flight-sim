@@ -53,6 +53,8 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Graphic
   }
 }
 
+export type ControlsChoice = 'auto' | 'keyboard' | 'ps5'
+
 /** Everything the player chooses that the game remembers between visits. */
 export type Settings = {
   wind: 'calm' | 'light' | 'strong'
@@ -63,6 +65,8 @@ export type Settings = {
   map: 'small' | 'large' | 'hidden'
   camera: 'chase' | 'cockpit'
   graphics: Graphics
+  /** Which controls help and steps name. Auto follows whether a controller is connected. */
+  controls: ControlsChoice
   /** Free flight choices: aircraft id and airport codes. */
   aircraft: string
   departure: string
@@ -78,6 +82,7 @@ export const DEFAULT_SETTINGS: Settings = {
   map: 'small',
   camera: 'chase',
   graphics: GRAPHICS_PRESETS.high,
+  controls: 'auto',
   aircraft: 'c172',
   departure: 'CBI',
   destination: null
@@ -124,6 +129,7 @@ export function loadSettings(): Settings {
       map: oneOf(stored.map, ['small', 'large', 'hidden'], defaults.map),
       camera: oneOf(stored.camera, ['chase', 'cockpit'], defaults.camera),
       graphics: readGraphics(stored.graphics),
+      controls: oneOf(stored.controls, ['auto', 'keyboard', 'ps5'], defaults.controls),
       aircraft: typeof stored.aircraft === 'string' ? stored.aircraft : defaults.aircraft,
       departure: typeof stored.departure === 'string' ? stored.departure : defaults.departure,
       destination: typeof stored.destination === 'string' ? stored.destination : null

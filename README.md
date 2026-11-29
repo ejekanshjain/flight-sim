@@ -85,20 +85,32 @@ These are the main keys. The menu lists every control under **Controls**.
 
 ### PS5 Controller
 
-Plug in or pair a DualSense, then press any button. It works in desktop and mobile browsers, and the touch controls hide while it is connected. The sticks work like a drone controller:
+Plug in or pair a DualSense, then press any button. It works in desktop and mobile browsers, and the touch controls hide while it is connected. Every step, hint, and help page then names PS5 buttons. To pick the controls yourself, set **Controls** to Keyboard or PS5 Controller under **Settings**.
 
-| Control         | Does                                                          |
-| --------------- | ------------------------------------------------------------- |
-| Left stick      | Throttle and rudder. In the helicopter, climb and turn        |
-| Right stick     | Pitch and roll                                                |
-| ✕               | Fire, or start and resume from the menus                      |
-| ○               | Wheel brakes while held. In a fight, drop flares              |
-| □ and △         | Landing gear, and chase or cockpit view                       |
-| L1 and R1       | Flaps up and down                                             |
-| L2 and R2       | Trim nose down and up                                         |
-| L3 and R3       | Start every engine, and the autopilot                         |
-| D-pad           | Look around while held                                        |
-| Options         | Pause                                                         |
+The sticks work like a drone controller. Hold Create to give the other buttons a second action:
+
+| Control     | Does                                                   | With Create held                      |
+| ----------- | ------------------------------------------------------ | ------------------------------------- |
+| Left stick  | Throttle and rudder. In the helicopter, climb and turn |                                       |
+| Right stick | Pitch and roll                                         |                                       |
+| ✕           | Fire                                                   | Reverse thrust                        |
+| ○           | Wheel brakes while held. In a fight, drop flares       | Parking brake                         |
+| □           | Landing gear                                           | Airbrake                              |
+| △           | Chase or cockpit view                                  | Keep the view on the runway           |
+| L1          | Flaps up                                               | Landing lights                        |
+| R1          | Flaps down                                             | Pick the next approach                |
+| L2          | Trim nose down                                         | Dump fuel                             |
+| R2          | Trim nose up                                           | Let the autopilot fly the approach    |
+| L3          | Start every engine                                     | Autothrottle                          |
+| R3          | Autopilot                                              | Fly the flight plan                   |
+| D-pad       | Look around while held                                 | Engines 1 to 4: left, up, right, down |
+| Touchpad    | Enlarge or hide the map                                | Level change                          |
+| Create      | Tap to open the bombsight                              |                                       |
+| Options     | Pause                                                  | Pause                                 |
+
+An engine's button shuts it down, and on a burning engine that is already off it fires the extinguisher.
+
+In the menus, the D-pad or left stick moves the highlight, ✕ selects, ○ goes back, and the right stick scrolls. Left and right change a highlighted list.
 
 In Chrome and Edge the controller rumbles near a stall, with the afterburner lit, on touchdown, and in a crash.
 

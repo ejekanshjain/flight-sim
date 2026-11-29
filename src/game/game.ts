@@ -22,7 +22,7 @@ import { findCollision } from './collision'
 import { AirCombat, type CombatEvent } from './combat'
 import type { DemolitionEvent } from './demolition'
 import { Effects } from './effects'
-import { Controller } from './gamepad'
+import { Controller, type MenuPad } from './gamepad'
 import { Gpws } from './gpws'
 import { Look } from './look'
 import {
@@ -34,7 +34,9 @@ import {
 } from './missions'
 import { Navigator, planRoute } from './navigation'
 import { Pilot } from './pilot'
+import type { Prompts } from './prompts'
 import {
+  type ControlsChoice,
   GRAPHICS_PRESETS,
   type Graphics,
   type GraphicsPreset,
@@ -102,6 +104,14 @@ export type GameState = {
   gamepad: boolean
   /** The full instrument panel, which phones hide behind a button. */
   instruments: boolean
+  /** Whether help and steps name keys or PS5 buttons, or follow a connected controller. */
+  controls: ControlsChoice
+}
+
+/** The controls that help and steps name right now. */
+export const promptsFor = (state: GameState): Prompts => {
+  if (state.controls !== 'auto') return state.controls
+  return state.gamepad ? 'ps5' : 'keyboard'
 }
 
 /** Mean wind speed in m/s for each setting. */
@@ -188,6 +198,8 @@ class Game {
   readonly combat = new AirCombat()
   /** Where the player has turned the view with the mouse. */
   readonly look = new Look()
+  /** The menu on screen, while there is one, for the controller to work. */
+  menu: MenuPad | null = null
   // A won bombing mission waiting for its last explosion to play out
   private won: { result: MissionResult; left: number } | null = null
   private readonly lastBlast = new Vector3()
@@ -499,6 +511,7 @@ class Game {
   setTime = (time: TimeOfDay) => this.change({ time })
   toggleMuted = () => this.change({ muted: !this.state.muted })
   setCoach = (on: boolean) => this.change({ coach: on })
+  setControls = (controls: ControlsChoice) => this.change({ controls })
   /** Enters or leaves the bombsight. It only opens with bombs aboard. */
   toggleBombsight = () => {
     const { bombs } = this
@@ -525,6 +538,7 @@ class Game {
    * needed, then every engine starts. Once all are running, it stops them.
    */
   toggleEngines = () => {
+    if (this.state.status !== 'flying' || this.state.photo) return
     const c = this.pilot.controls
     const running = c.engineSwitches.slice(0, this.sim.engines.length).every(Boolean)
     if (!running) {
@@ -557,6 +571,7 @@ class Game {
       map: this.state.map,
       camera: this.state.camera,
       graphics: this.state.graphics,
+      controls: this.state.controls,
       aircraft: free.selected.id,
       departure: free.departure.code,
       destination: free.destination?.code ?? null
@@ -717,13 +732,18 @@ class Game {
     }
     const onKeyUp = (event: KeyboardEvent) => this.releaseKey(event.code)
     const onBlur = () => this.pause()
+    const wake = () => this.sound.wake()
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
+    window.addEventListener('keydown', wake)
+    window.addEventListener('pointerdown', wake)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
+      window.removeEventListener('keydown', wake)
+      window.removeEventListener('pointerdown', wake)
     }
   }
 
@@ -1095,6 +1115,7 @@ function savedState() {
     coach: saved.coach,
     map: saved.map,
     graphics: saved.graphics,
+    controls: saved.controls,
     weather: saved.weather,
     time: saved.time,
     selected,

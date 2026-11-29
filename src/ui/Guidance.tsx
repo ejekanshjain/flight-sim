@@ -1,6 +1,7 @@
 import { useCallback, useRef } from 'react'
-import { game } from '../game/game'
+import { game, promptsFor } from '../game/game'
 import { WARNINGS } from '../game/gpws'
+import { promptText } from '../game/prompts'
 import type { FlightSim } from '../sim/flight-sim'
 import { DEGREES, FEET_PER_METRE, setText, thousands, useTelemetry } from './telemetry'
 
@@ -137,6 +138,7 @@ export function ApproachCard() {
     useCallback((sim: FlightSim) => {
       const { nav, pilot } = game
       const { approach } = nav
+      const prompts = promptsFor(game.getState())
       if (!card.current) return
       card.current.hidden = !approach
       if (!approach) return
@@ -182,7 +184,9 @@ export function ApproachCard() {
         const following = pilot.autopilot.on && pilot.autopilot.lateral === 'NAV'
         setText(
           steer.current,
-          following ? 'Autopilot following the route' : `Fly to ${next.name}, or press J`
+          following
+            ? 'Autopilot following the route'
+            : promptText(`Fly to ${next.name}, or press [J]`, prompts)
         )
       } else if (!receiving) setText(steer.current, 'Fly toward the airport to pick up the beams')
       else if (!nav.onFinal) setText(steer.current, `Fly to ${next.name} first`)
@@ -194,7 +198,12 @@ export function ApproachCard() {
       const flying = pilot.flyingApproach
       setText(
         mode.current,
-        flying ? 'Autopilot is flying it. T hands back control' : 'T lets the autopilot fly it'
+        promptText(
+          flying
+            ? 'Autopilot is flying it. [T] hands back control'
+            : '[T] lets the autopilot fly it',
+          prompts
+        )
       )
       if (mode.current) mode.current.dataset.on = String(flying)
     }, [])

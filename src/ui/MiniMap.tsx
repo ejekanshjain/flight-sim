@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { game, useGame } from '../game/game'
+import { buttonsFor } from '../game/prompts'
 import { STORM_CELLS } from '../game/storm'
 import type { FlightSim } from '../sim/flight-sim'
 import { AIRPORTS, fromStrip, HELIPADS, heightAt, WORLD_SIZE } from '../world/island'
+import { usePrompts } from './Keys'
 import { DEGREES, useTelemetry } from './telemetry'
 
 // Pixels along one side of the painted map. It is scaled to whatever size is shown.
@@ -86,6 +88,7 @@ function HelipadMarks({ size, large }: { size: number; large: boolean }) {
  */
 export function MiniMap({ large }: { large: boolean }) {
   const storm = useGame(state => state.weather === 'storm')
+  const mapKey = buttonsFor('M', usePrompts()).join(' + ')
   const [windowHeight, setWindowHeight] = useState(window.innerHeight)
   useEffect(() => {
     const update = () => setWindowHeight(window.innerHeight)
@@ -186,7 +189,8 @@ export function MiniMap({ large }: { large: boolean }) {
         ))}
       <span className="absolute top-1 left-1.5 text-xs font-bold text-white drop-shadow">N ↑</span>
       <span className="absolute right-1.5 bottom-1 text-xs text-white/85 drop-shadow">
-        <kbd className="font-sans font-bold">M</kbd> {large ? 'hides the map' : 'enlarges the map'}
+        <kbd className="font-sans font-bold">{mapKey}</kbd>{' '}
+        {large ? 'hides the map' : 'enlarges the map'}
       </span>
       <svg
         className="absolute inset-0 size-full"

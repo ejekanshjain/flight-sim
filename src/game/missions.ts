@@ -119,6 +119,8 @@ export type Failure = {
 /** One step. Text marks keys in square brackets, such as [W]. */
 export type Objective = {
   text: string
+  /** The step for a PS5 controller, where it differs by more than the names of the buttons. */
+  padText?: string
   done: (context: MissionContext) => boolean
   /** Seconds the condition must hold before the step counts. */
   hold?: number
@@ -322,7 +324,7 @@ const fpm = (rate: number) => Math.round(rate / FPM / 10) * 10
 
 const tooHard = (limit: number) => ({
   reason: (context: MissionContext) =>
-    `The touchdown was too hard at ${fpm(context.touchdown?.rate ?? 0)} ft/min. Keep it under ${fpm(limit)} ft/min: hold Shift and ↓ to raise the nose gently in the last few feet.`,
+    `The touchdown was too hard at ${fpm(context.touchdown?.rate ?? 0)} ft/min. Keep it under ${fpm(limit)} ft/min: hold [Shift] and [↓] to raise the nose gently in the last few feet.`,
   failed: (context: MissionContext) => (context.touchdown?.rate ?? 0) > limit
 })
 
@@ -391,9 +393,19 @@ const comfort: Failure = {
 }
 
 const startup = (engines: number): Objective[] => [
-  { text: 'Press [O] for battery power.', done: c => c.controls.battery },
-  { text: 'Press [U] for the fuel pumps.', done: c => c.controls.fuelPumps },
+  // One controller button does all three, and a second press would stop the engines again
   {
+    text: 'Press [O] for battery power.',
+    padText: 'Press [I] once for the battery, the fuel pumps, and the engines.',
+    done: c => c.controls.battery
+  },
+  {
+    text: 'Press [U] for the fuel pumps.',
+    padText: 'The same press switches on the fuel pumps.',
+    done: c => c.controls.fuelPumps
+  },
+  {
+    padText: `Wait for ${engines > 1 ? 'every engine' : 'the engine'} to start.`,
     text:
       engines > 1
         ? `Press [I] to start all ${engines} engines. They start one after another.`
@@ -850,12 +862,12 @@ export const MISSIONS: Mission[] = [
     aircraft: 'c172',
     summary: 'Follow the glide path down and touch down gently.',
     briefing:
-      'You are 3 NM out on the approach to runway 09 at Coral Bay. The flaps are down and the trim holds 70 knots, so the aircraft descends on its own. The coach under the steps tells you which key to press, and how, all the way to a stop.',
+      'You are 3 NM out on the approach to runway 09 at Coral Bay. The flaps are down and the trim holds 70 knots, so the aircraft descends on its own. The coach under the steps tells you what to press, and how, all the way to a stop.',
     start: { kind: 'approach', approach: 'ILS 09 CBI', distance: 5500, speed: 70, flapNotch: 3 },
     approach: 'ILS 09 CBI',
     objectives: [
       {
-        text: 'Let go of the keys. The aircraft follows the glide path by itself.',
+        text: 'Let go of the controls. The aircraft follows the glide path by itself.',
         done: c => c.time > 6
       },
       {
@@ -1348,7 +1360,7 @@ export const MISSIONS: Mission[] = [
     aircraft: 'p51',
     summary: 'Tame the propeller swing of a P-51 on its takeoff roll.',
     briefing:
-      "The P-51 Mustang sits nose-high on its tail wheel at Coral Bay. Its 1,490 hp Merlin and big propeller swing the nose hard left as the power comes in, and the tail wheel doesn't steer. Hold right rudder with D, keep it straight on the runway, and climb away.",
+      "The P-51 Mustang sits nose-high on its tail wheel at Coral Bay. Its 1,490 hp Merlin and big propeller swing the nose hard left as the power comes in, and the tail wheel doesn't steer. Hold right rudder with [D], keep it straight on the runway, and climb away.",
     start: { kind: 'runway', airport: 'CBI' },
     objectives: [
       { text: 'Press [I] to start the engine.', done: c => c.sim.enginesRunning === 1 },
@@ -1556,7 +1568,7 @@ export const MISSIONS: Mission[] = [
     aircraft: 'b2',
     summary: 'Learn to aim and drop on a bunker at Gull Point Range.',
     briefing:
-      'Your B-2 is 14 km west of Gull Point Range at 5,000 ft with four practice bombs. A cross on the ground shows where a bomb dropped now would land. Steer until it runs straight at the bunker and turns green, then press Enter. The bomb drops as the cross reaches the bunker.',
+      'Your B-2 is 14 km west of Gull Point Range at 5,000 ft with four practice bombs. A cross on the ground shows where a bomb dropped now would land. Steer until it runs straight at the bunker and turns green, then press [Enter]. The bomb drops as the cross reaches the bunker.',
     start: {
       kind: 'air',
       x: RANGE.x - 14_000,
@@ -1655,7 +1667,7 @@ export const MISSIONS: Mission[] = [
     category: 'Bombing',
     aircraft: 'b2',
     summary: `Bring down ${DEMOLITION_GOAL} of the empty city of Verity's buildings.`,
-    briefing: `Verity's old city stands empty, waiting to be cleared for a new one. The demolition crews asked for the fast way. Open the bombsight with Tab, then hold Enter as you cross the city to drop a string of bombs. Bring down ${DEMOLITION_GOAL} buildings with 80 bombs in 40 minutes. Hills rise to 2,600 ft west of the city, so stay at 3,600 ft and turn back over them or the sea.`,
+    briefing: `Verity's old city stands empty, waiting to be cleared for a new one. The demolition crews asked for the fast way. Open the bombsight with [Tab], then hold [Enter] as you cross the city to drop a string of bombs. Bring down ${DEMOLITION_GOAL} buildings with 80 bombs in 40 minutes. Hills rise to 2,600 ft west of the city, so stay at 3,600 ft and turn back over them or the sea.`,
     start: {
       kind: 'air',
       ...DEMOLITION_START,
@@ -1680,7 +1692,7 @@ export const MISSIONS: Mission[] = [
     failures: [
       {
         reason:
-          'The bomb bay is empty and the city still stands. Fly straight along it while you hold Enter.',
+          'The bomb bay is empty and the city still stands. Fly straight along it while you hold [Enter].',
         failed: c => {
           const { left, falling } = bombsOf(c)
           const fallen = c.bombs?.ruins.fallenInCity(VERITY.name) ?? 0
@@ -1696,7 +1708,7 @@ export const MISSIONS: Mission[] = [
     aircraft: 'f22',
     summary: 'An F-22 against two enemy fighters that shoot back.',
     briefing:
-      'Two enemy fighters are coming at you over the sea, 12 km ahead at 10,000 ft. A white box marks each one. Turn until its box turns red, then press Enter for a heat-seeking missile. They fire back: when MISSILE flashes, press Space for flares and turn hard across its path. Six missiles, twenty flares, 15 minutes.',
+      'Two enemy fighters are coming at you over the sea, 12 km ahead at 10,000 ft. A white box marks each one. Turn until its box turns red, then press [Enter] for a heat-seeking missile. They fire back: when MISSILE flashes, press [Space] for flares and turn hard across its path. Six missiles, twenty flares, 15 minutes.',
     start: {
       kind: 'air',
       x: DOGFIGHT.x,
@@ -1954,7 +1966,7 @@ export const MISSIONS: Mission[] = [
     aircraft: 'f22',
     summary: 'An F-22 with four missiles against a radar, a fuel depot, and a target tower.',
     briefing:
-      'Your F-22 is 22 km west of Gull Point Range at 3,000 ft with four guided missiles. A white box marks each target. Point the nose at one until its box turns red, then press Enter. The missile then steers itself to the target. You have 15 minutes.',
+      'Your F-22 is 22 km west of Gull Point Range at 3,000 ft with four guided missiles. A white box marks each target. Point the nose at one until its box turns red, then press [Enter]. The missile then steers itself to the target. You have 15 minutes.',
     start: { kind: 'air', x: RANGE.x - 22_000, z: RANGE.z, altitude: 900, heading: 90, speed: 400 },
     missiles: 4,
     targets: [
@@ -2055,7 +2067,7 @@ export const MISSIONS: Mission[] = [
     category: 'Helicopter',
     aircraft: 'uh60',
     summary: 'Bring the Black Hawk down on a hospital roof in a gusty sea wind.',
-    briefing: `A patient transfer is waiting on the roof of ${HOSPITAL_PAD.name}. You start 3 km out over the sea at 1,000 ft, facing the hospital. A green marker shows the pad on screen and on the map. The wind is strong and gusty: the wind sock on the roof shows where it blows from. Press [Q] to hold a cruise speed and [E] to slow back to a hover, steer with the arrows, and hold [S] to come down. Land inside the painted square: anywhere else on the roof fails.`,
+    briefing: `A patient transfer is waiting on the roof of ${HOSPITAL_PAD.name}. You start 3 km out over the sea at 1,000 ft, facing the hospital. A green marker shows the pad on screen and on the map. The wind is strong and gusty: the wind sock on the roof shows where it blows from. Press [Q] to hold a cruise speed and [E] to slow back to a hover, steer with [Arrows], and hold [S] to come down. Land inside the painted square: anywhere else on the roof fails.`,
     start: {
       kind: 'air',
       x: ROOFTOP_START.x,
@@ -2090,7 +2102,7 @@ export const MISSIONS: Mission[] = [
       }
     ],
     failures: [
-      hardHover(400 * FPM, 'hold [S] with Shift for a slower descent.'),
+      hardHover(400 * FPM, 'hold [S] with [Shift] for a slower descent.'),
       offPad('hospital')
     ]
   },
@@ -2146,7 +2158,7 @@ export const MISSIONS: Mission[] = [
       }
     ],
     failures: [
-      hardHover(400 * FPM, 'hold [S] with Shift for a slower descent.'),
+      hardHover(400 * FPM, 'hold [S] with [Shift] for a slower descent.'),
       {
         reason: 'The helicopter set down off the hospital pad. Land inside the painted square.',
         failed: c => c.aboard >= RESCUE_BOAT.survivors && offPad('hospital').failed(c)

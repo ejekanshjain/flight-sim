@@ -1,10 +1,11 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { canUse, game, useGame, WIND_SPEEDS, type WindLevel } from '../game/game'
 import { type AircraftSpec, HANGAR } from '../sim/aircraft'
 import type { CrashReason } from '../sim/flight-sim'
 import { AIRPORTS, type Airport } from '../world/island'
-import { Key } from './Hud'
+import { Key, KeyText, usePrompts } from './Keys'
 import { MissionActions, MissionsPanel } from './Missions'
+import { useMenuPad } from './menuPad'
 import { FullscreenButton, TOUCH_QUERY, useMedia } from './Touch'
 import { FPM_PER_MS, KNOTS_PER_MS } from './telemetry'
 
@@ -13,12 +14,12 @@ const CRASH_REASONS: Record<CrashReason, string> = {
   water: 'The aircraft went into the sea.',
   'hard-landing': 'You touched down too hard. Keep the descent under 700 feet per minute.',
   'gear-up':
-    'You touched down too hard with the gear up. Press G to lower it before landing. With the gear stuck, sink under 600 feet per minute with the wings level.',
+    'You touched down too hard with the gear up. Press [G] to lower it before landing. With the gear stuck, sink under 600 feet per minute with the wings level.',
   'gear-collapse': 'The landing gear collapsed on rough ground.',
   overspeed:
     'The aircraft stayed far past its never-exceed speed and broke up. Throttle back when OVERSPEED shows. Low down the air is thick: climb before going fast.',
   missile:
-    'An enemy missile hit the aircraft. When MISSILE flashes, press Space for flares and turn hard across its path.',
+    'An enemy missile hit the aircraft. When MISSILE flashes, press [Space] for flares and turn hard across its path.',
   tree: 'The aircraft flew into a tree.',
   building: 'The aircraft flew into a building.',
   balloon: 'The aircraft flew into a hot-air balloon.',
@@ -26,7 +27,17 @@ const CRASH_REASONS: Record<CrashReason, string> = {
   traffic: 'The aircraft collided with another aircraft.'
 }
 
-const CONTROLS: { title: string; rows: [keys: string[], action: string][] }[] = [
+/**
+ * Keys and what they do, a group at a time. Keys show as the PS5 buttons for them when those
+ * controls are picked, except in a `keyboard` group.
+ */
+type ControlGroup = {
+  title: string
+  rows: [keys: string[], action: string][]
+  keyboard?: boolean
+}
+
+const KEYBOARD_CONTROLS: ControlGroup[] = [
   {
     title: 'Flying',
     rows: [
@@ -51,13 +62,13 @@ const CONTROLS: { title: string; rows: [keys: string[], action: string][] }[] = 
     title: 'Autopilot',
     rows: [
       [['Z'], 'Autopilot on: holds heading and altitude'],
-      [['X'], 'Autothrottle: holds the speed knob, W and S set it'],
+      [['X'], 'Autothrottle: holds the speed knob, [W] and [S] set it'],
       [['←', '→'], 'With the autopilot on: heading knob'],
       [['↑', '↓'], 'With the autopilot on: descend or climb, and turn the altitude knob'],
       [['H'], 'Heading mode: fly the heading knob'],
       [['J'], 'Nav mode: fly the flight plan'],
       [['Y'], 'Level change: climb or descend to the altitude knob'],
-      [['K'], 'Vertical speed mode, [ and ] set the rate']
+      [['K'], 'Vertical speed mode. The bracket keys set the rate']
     ]
   },
   {
@@ -107,34 +118,91 @@ const CONTROLS: { title: string; rows: [keys: string[], action: string][] }[] = 
       [['`'], 'Photo mode: freeze the flight, hide the panels, and move a free camera'],
       [['Esc'], 'Pause']
     ]
-  },
+  }
+]
+
+const TOUCH_CONTROLS: ControlGroup = {
+  title: 'Touch Screen',
+  keyboard: true,
+  rows: [
+    [['Left'], 'Left stick: throttle and rudder. In the helicopter, climb and turn on the spot'],
+    [['Right'], 'Right stick: pitch and roll'],
+    [['Start'], 'Battery, fuel pumps, and every engine on in one press'],
+    [['Drag'], 'Drag anywhere else to look around. Double-tap to look ahead again'],
+    [['Panel'], 'On a phone, show or hide the full instrument panel']
+  ]
+}
+
+// Named by key, so each row always shows the button that key is really on
+const PS5_CONTROLS: ControlGroup[] = [
   {
-    title: 'Touch Screen',
+    title: 'Flying',
     rows: [
-      [['Left'], 'Left stick: throttle and rudder. In the helicopter, climb and turn on the spot'],
-      [['Right'], 'Right stick: pitch and roll'],
-      [['Start'], 'Battery, fuel pumps, and every engine on in one press'],
-      [['Drag'], 'Drag anywhere else to look around. Double-tap to look ahead again'],
-      [['Panel'], 'On a phone, show or hide the full instrument panel']
+      [['R Stick'], 'Pitch and roll: pull back to raise the nose, push forward to lower it'],
+      [['L Stick'], 'Throttle up and down, rudder left and right, and steering on the ground'],
+      [['Q', 'E'], 'Trim nose down, nose up'],
+      [['Space'], 'Wheel brakes while held. In the air in a fight, drop flares'],
+      [['G'], 'Raise or lower the landing gear'],
+      [['V', 'F'], 'Flaps up a notch, down a notch'],
+      [['Enter'], 'Fire a missile, or in the bombsight drop a bomb. Hold over a city for a string']
     ]
   },
   {
-    title: 'PS5 Controller',
+    title: 'Helicopter',
     rows: [
-      [['LS'], 'Left stick: throttle and rudder. In the helicopter, climb and turn on the spot'],
-      [['RS'], 'Right stick: pitch and roll'],
-      [['✕'], 'Fire, or start and resume from the menus'],
-      [['○'], 'Wheel brakes while held. In a fight, drop flares'],
-      [['□'], 'Raise or lower the landing gear'],
-      [['△'], 'Switch between chase and cockpit view'],
-      [['L1', 'R1'], 'Flaps up a notch, down a notch'],
-      [['L2', 'R2'], 'Trim nose down, nose up'],
-      [['L3'], 'Start every engine, with the battery and fuel pumps. Press again to stop them'],
-      [['R3'], 'Autopilot on or off'],
+      [['L Stick'], 'Climb, descend, and turn on the spot. Let go and it holds the height'],
+      [['R Stick'], 'Tilt forward to fly ahead, back to slow down, or sideways to slide'],
+      [['Q', 'E'], 'Speed held hands off: faster, slower, down to a hover']
+    ]
+  },
+  {
+    title: 'Engine and Systems',
+    rows: [
+      [['I'], 'Start every engine, with the battery and fuel pumps. Press again to stop them'],
+      [['P'], 'Parking brake. Set it by a fuel truck at any airport to refuel'],
+      [['R'], 'Reverse thrust, on the ground or in the air'],
+      [['B'], 'Open or close the airbrake'],
+      [['L'], 'Landing lights'],
+      [['-'], 'Dump fuel to land lighter: 787, A380, Concorde, and F-35A'],
+      [['Tab'], 'B-2: open or close the bombsight'],
+      [['1'], 'Start or stop engine 1. Once it is off and on fire, fire its extinguisher'],
+      [['2'], 'The same for engine 2'],
+      [['3'], 'The same for engine 3'],
+      [['4'], 'The same for engine 4']
+    ]
+  },
+  {
+    title: 'Autopilot and Landing',
+    rows: [
+      [['Z'], 'Autopilot on: holds heading and altitude'],
+      [['R Stick'], 'With the autopilot on: turn the heading and altitude knobs'],
+      [['X'], 'Autothrottle: holds the speed knob, [W] and [S] set it'],
+      [['J'], 'Fly the flight plan. Press again to hold the heading'],
+      [['Y'], 'Level change: climb or descend to the altitude knob'],
+      [['N'], 'Pick the next approach, nearest airport first'],
+      [['T'], 'Let the autopilot fly the approach. Airliners land themselves']
+    ]
+  },
+  {
+    title: 'View',
+    rows: [
+      [['C'], 'Switch between chase and cockpit view'],
       [['D-pad'], 'Look around while held'],
-      [['Options'], 'Pause and resume'],
-      [['Create'], 'B-2: open or close the bombsight'],
-      [['Pad'], 'Touchpad: enlarge, then hide the map']
+      [['/'], 'Keep the view on the runway. Press again to look ahead'],
+      [['M'], 'Enlarge, then hide the map'],
+      [['Esc'], 'Pause and resume']
+    ]
+  },
+  {
+    title: 'Keyboard and Mouse Only',
+    keyboard: true,
+    rows: [
+      [['`'], 'Photo mode'],
+      [['H'], 'Heading mode'],
+      [['K'], 'Vertical speed mode. The bracket keys set the rate'],
+      [['Shift', 'N'], 'Clear the approach'],
+      [[',', '.'], 'Left or right brake'],
+      [['Wheel'], 'Zoom the view in or out']
     ]
   }
 ]
@@ -154,6 +222,7 @@ function Action(props: { onClick: () => void; primary?: boolean; children: React
   return (
     <button
       type="button"
+      data-primary={props.primary}
       onClick={props.onClick}
       className={`${FOCUS} border-ink rounded-sm border-2 px-4 py-2 text-left text-lg font-bold ${
         props.primary ? 'bg-ink text-paper hover:bg-ink/85' : 'text-ink hover:bg-ink/10'
@@ -464,6 +533,35 @@ function AircraftPicker({ selected }: { selected: AircraftSpec }) {
   )
 }
 
+/** Circle on the controller: resumes a paused flight, or leaves a mission that is over. */
+function goBack() {
+  const { status, mission } = game.getState()
+  if (status === 'paused') game.resume()
+  else if (mission) game.leaveMission()
+}
+
+/** How the controller works the menus, in a line under the heading. */
+function MenuPadHelp({ lists, back }: { lists: boolean; back: string | null }) {
+  return (
+    <p className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-sm">
+      {[
+        '[D-pad] Move',
+        '[✕] Select',
+        lists && '[D-pad ←] [D-pad →] Change a list',
+        '[R Stick] Scroll',
+        back && `[○] ${back}`
+      ].map(
+        line =>
+          line && (
+            <span key={line}>
+              <KeyText text={line} />
+            </span>
+          )
+      )}
+    </p>
+  )
+}
+
 /** Start, pause, crash, and arrival screens, styled as a pilot's kneeboard card. */
 export function Menu() {
   const status = useGame(state => state.status)
@@ -477,8 +575,12 @@ export function Menu() {
   const result = useGame(state => state.missionResult)
   const [mode, setMode] = useState<'free' | 'missions'>('free')
   const touch = useMedia(TOUCH_QUERY)
+  const pad = usePrompts() === 'ps5'
+  const root = useRef<HTMLDivElement>(null)
   // The crash plays out in full view before the card covers it
-  if (status === 'flying' || (status === 'crashed' && !crashShown)) return null
+  const shown = status !== 'flying' && (status !== 'crashed' || crashShown)
+  useMenuPad(root, shown, goBack)
+  if (!shown) return null
 
   const heading = {
     menu: 'Island Flyer',
@@ -508,19 +610,33 @@ export function Menu() {
   const choosing = status !== 'paused'
 
   return (
-    <div className="bg-ink/45 absolute inset-0 grid place-items-center overflow-y-auto p-4">
+    <div
+      ref={root}
+      className="bg-ink/45 absolute inset-0 grid place-items-center overflow-y-auto p-4"
+      onPointerDown={event => {
+        delete event.currentTarget.dataset.pad
+      }}
+    >
       <section className="bg-paper text-ink shadow-ink/60 relative w-full max-w-5xl rounded-md px-8 pt-9 pb-7 shadow-2xl">
         {/* Kneeboard clip */}
         <div className="bg-panel ring-panel-edge absolute -top-3 left-1/2 h-8 w-40 -translate-x-1/2 rounded-sm shadow-md ring-1" />
         <header className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
           <h1 className="text-4xl leading-none font-bold tracking-tight">{heading}</h1>
-          <p className="max-w-prose flex-1 text-lg leading-snug">{summary}</p>
+          <p className="max-w-prose flex-1 text-lg leading-snug">
+            <KeyText text={summary} />
+          </p>
           {touch && (
             <FullscreenButton
               className={`${FOCUS} border-ink hover:bg-ink/10 rounded-sm border-2 px-3 py-1 font-bold`}
             />
           )}
         </header>
+        {pad && (
+          <MenuPadHelp
+            lists={mode === 'free' && choosing && !mission}
+            back={status === 'paused' ? 'Resume' : mission ? 'Back to the Menu' : null}
+          />
+        )}
         {mission ? (
           <div className="mt-5 grid gap-8 md:grid-cols-[5fr_6fr]">
             <MissionActions mission={mission} />
@@ -654,7 +770,7 @@ export function Menu() {
   )
 }
 
-/** Keyboard controls and settings, side by side with the flight choices. */
+/** Controls and settings, side by side with the flight choices. */
 function ReferenceTabs() {
   const wind = useGame(state => state.wind)
   const muted = useGame(state => state.muted)
@@ -662,6 +778,9 @@ function ReferenceTabs() {
   const graphics = useGame(state => state.graphics)
   const weather = useGame(state => state.weather)
   const time = useGame(state => state.time)
+  const controls = useGame(state => state.controls)
+  const pad = usePrompts() === 'ps5'
+  const groups = pad ? PS5_CONTROLS : [...KEYBOARD_CONTROLS, TOUCH_CONTROLS]
   const [tab, setTab] = useState<'controls' | 'settings'>('controls')
   return (
     <div>
@@ -681,18 +800,25 @@ function ReferenceTabs() {
       </div>
       {tab === 'controls' ? (
         <div role="tabpanel" className="mt-3 columns-2 gap-6 text-sm">
-          {CONTROLS.map(group => (
+          {groups.map(group => (
             <div key={group.title} className="mb-3 break-inside-avoid">
               <h3 className="font-bold">{group.title}</h3>
-              <dl className="mt-1 grid grid-cols-[3.4rem_1fr] gap-x-2 gap-y-0.5">
+              <dl
+                data-wide={pad && !group.keyboard}
+                className="mt-1 grid grid-cols-[3.4rem_1fr] gap-x-2 gap-y-0.5 data-[wide=true]:grid-cols-[auto_1fr]"
+              >
                 {group.rows.map(([keys, action]) => (
                   <div key={action} className="col-span-2 grid grid-cols-subgrid items-baseline">
                     <dt className="flex gap-0.5">
                       {keys.map(key => (
-                        <Key key={key}>{key}</Key>
+                        <Key key={key} keyboard={group.keyboard}>
+                          {key}
+                        </Key>
                       ))}
                     </dt>
-                    <dd className="leading-snug">{action}</dd>
+                    <dd className="leading-snug">
+                      <KeyText text={action} />
+                    </dd>
                   </div>
                 ))}
               </dl>
@@ -701,6 +827,20 @@ function ReferenceTabs() {
         </div>
       ) : (
         <div role="tabpanel" className="mt-4 flex flex-col gap-3">
+          <Choice
+            label="Controls"
+            value={controls}
+            options={[
+              ['auto', 'Auto'],
+              ['keyboard', 'Keyboard'],
+              ['ps5', 'PS5 Controller']
+            ]}
+            onChange={game.setControls}
+          />
+          <p className="text-sm leading-snug opacity-75">
+            Every step, hint, and help page names these controls. Auto shows PS5 buttons while a
+            controller is connected.
+          </p>
           <Choice
             label="Wind"
             value={wind}
@@ -751,8 +891,8 @@ function ReferenceTabs() {
             onChange={value => game.setCoach(value === 'on')}
           />
           <p className="text-sm leading-snug opacity-75">
-            The landing coach suggests keys on the final approach. Every setting is kept for your
-            next visit.
+            The landing coach suggests what to press on the final approach. Every setting is kept
+            for your next visit.
           </p>
           <h3 className="border-ink/25 mt-1 border-t pt-3 font-bold">Graphics</h3>
           <Choice

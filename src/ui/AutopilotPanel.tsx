@@ -1,7 +1,9 @@
 import { type ReactNode, useCallback, useEffect, useRef } from 'react'
 import { game, useGame } from '../game/game'
 import type { Knob, LateralMode, VerticalMode } from '../game/pilot'
+import { buttonsFor } from '../game/prompts'
 import type { FlightSim } from '../sim/flight-sim'
+import { usePrompts } from './Keys'
 import {
   DEGREES,
   FEET_PER_METRE,
@@ -19,25 +21,29 @@ const REPEAT_EVERY = 70
 const BUTTON =
   'pointer-events-auto rounded-sm border border-panel-edge bg-bezel px-1.5 py-0.5 text-xs font-bold tracking-wide text-marking/70 hover:bg-panel-edge data-[on=true]:border-go data-[on=true]:text-go'
 
-/** Mode button that lights while its mode is active, labelled with its keyboard key. */
+/** Mode button that lights while its mode is active, labelled with its key or PS5 buttons. */
 function ModeButton(props: {
   mode: Mode
   lamp: (index: number) => (element: HTMLButtonElement | null) => void
   index: number
 }) {
   const { label, hint, press } = props.mode
+  const prompts = usePrompts()
+  // The controller has no button for some modes, so their keys stay out of its way
+  const hints = buttonsFor(hint, prompts)
+  const shown = prompts === 'ps5' && hints[0] === hint ? '' : hints.join(' ')
   return (
     <button
       ref={props.lamp(props.index)}
       type="button"
-      title={hint ? `${label} (${hint})` : label}
+      title={shown ? `${label} (${shown})` : label}
       // Keep keyboard focus on the game so Space still brakes
       onMouseDown={event => event.preventDefault()}
       onClick={press}
       className={BUTTON}
     >
       {label}
-      {hint && <span className="text-marking/40 ml-1 font-normal">{hint}</span>}
+      {shown && <span className="text-marking/40 ml-1 font-normal">{shown}</span>}
     </button>
   )
 }

@@ -15,6 +15,11 @@ export class Sound {
   private windGain: GainNode | null = null
   private hornGain: GainNode | null = null
 
+  /** Lets the sound play once a click or key press allows it, after a start by controller. */
+  wake() {
+    if (this.context?.state === 'suspended') void this.context.resume()
+  }
+
   /** Creates the audio graph. Browsers only allow this after a click or key press. */
   start() {
     if (this.context) {
