@@ -1,5 +1,6 @@
 import { type ReactNode, useRef, useState } from 'react'
 import { canUse, game, useGame, WIND_SPEEDS, type WindLevel } from '../game/game'
+import { BUTTON_NAMES } from '../game/gamepad'
 import { type AircraftSpec, HANGAR } from '../sim/aircraft'
 import type { CrashReason } from '../sim/flight-sim'
 import { AIRPORTS, type Airport } from '../world/island'
@@ -28,7 +29,7 @@ const CRASH_REASONS: Record<CrashReason, string> = {
 }
 
 /**
- * Keys and what they do, a group at a time. Keys show as the PS5 buttons for them when those
+ * Keys and what they do, a group at a time. Keys show as the controller buttons for them when those
  * controls are picked, except in a `keyboard` group.
  */
 type ControlGroup = {
@@ -134,7 +135,7 @@ const TOUCH_CONTROLS: ControlGroup = {
 }
 
 // Named by key, so each row always shows the button that key is really on
-const PS5_CONTROLS: ControlGroup[] = [
+const PAD_CONTROLS: ControlGroup[] = [
   {
     title: 'Flying',
     rows: [
@@ -533,7 +534,7 @@ function AircraftPicker({ selected }: { selected: AircraftSpec }) {
   )
 }
 
-/** Circle on the controller: resumes a paused flight, or leaves a mission that is over. */
+/** Circle (B on Xbox): resumes a paused flight, or leaves a mission that is over. */
 function goBack() {
   const { status, mission } = game.getState()
   if (status === 'paused') game.resume()
@@ -542,14 +543,16 @@ function goBack() {
 
 /** How the controller works the menus, in a line under the heading. */
 function MenuPadHelp({ lists, back }: { lists: boolean; back: string | null }) {
+  const prompts = usePrompts()
+  const [select, cancel] = BUTTON_NAMES[prompts === 'keyboard' ? 'ps5' : prompts]
   return (
     <p className="mt-4 flex flex-wrap gap-x-5 gap-y-1 text-sm">
       {[
         '[D-pad] Move',
-        '[✕] Select',
+        `[${select}] Select`,
         lists && '[D-pad ←] [D-pad →] Change a list',
         '[R Stick] Scroll',
-        back && `[○] ${back}`
+        back && `[${cancel}] ${back}`
       ].map(
         line =>
           line && (
@@ -575,7 +578,7 @@ export function Menu() {
   const result = useGame(state => state.missionResult)
   const [mode, setMode] = useState<'free' | 'missions'>('free')
   const touch = useMedia(TOUCH_QUERY)
-  const pad = usePrompts() === 'ps5'
+  const pad = usePrompts() !== 'keyboard'
   const root = useRef<HTMLDivElement>(null)
   // The crash plays out in full view before the card covers it
   const shown = status !== 'flying' && (status !== 'crashed' || crashShown)
@@ -779,8 +782,8 @@ function ReferenceTabs() {
   const weather = useGame(state => state.weather)
   const time = useGame(state => state.time)
   const controls = useGame(state => state.controls)
-  const pad = usePrompts() === 'ps5'
-  const groups = pad ? PS5_CONTROLS : [...KEYBOARD_CONTROLS, TOUCH_CONTROLS]
+  const pad = usePrompts() !== 'keyboard'
+  const groups = pad ? PAD_CONTROLS : [...KEYBOARD_CONTROLS, TOUCH_CONTROLS]
   const [tab, setTab] = useState<'controls' | 'settings'>('controls')
   return (
     <div>
@@ -833,13 +836,14 @@ function ReferenceTabs() {
             options={[
               ['auto', 'Auto'],
               ['keyboard', 'Keyboard'],
-              ['ps5', 'PS5 Controller']
+              ['ps5', 'PS5 Controller'],
+              ['xbox', 'Xbox Controller']
             ]}
             onChange={game.setControls}
           />
           <p className="text-sm leading-snug opacity-75">
-            Every step, hint, and help page names these controls. Auto shows PS5 buttons while a
-            controller is connected.
+            Every step, hint, and help page names these controls. Auto shows the buttons of
+            whichever controller is connected.
           </p>
           <Choice
             label="Wind"

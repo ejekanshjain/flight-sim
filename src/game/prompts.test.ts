@@ -23,13 +23,22 @@ test('Shift is worded for a controller, which has none', () => {
   )
 })
 
-test('every key the steps and advice ask for has a PS5 button', () => {
+test('an Xbox controller is named by its own buttons, with the map on View and Menu', () => {
+  expect(promptText('Press [P], then [G]. [M] shows the map.', 'xbox')).toBe(
+    'Press View + Ⓑ, then Ⓧ. View + Menu shows the map.'
+  )
+  expect(promptText('[M] shows the map.', 'ps5')).toBe('Touchpad shows the map.')
+})
+
+test('every key the steps and advice ask for has a controller button', () => {
   const files = ['missions', 'coach', 'combat', 'bombs']
   const text = files.map(name => readFileSync(`${import.meta.dir}/${name}.ts`, 'utf8')).join('\n')
   const asked = new Set(
     [...text.matchAll(/\[([A-Z1-4↑↓←→]|Arrows|Enter|Space|Tab)\]/g)].map(m => m[1])
   )
   expect(asked.size).toBeGreaterThan(20)
-  const missing = [...asked].filter(key => buttonsFor(key, 'ps5')[0] === key)
-  expect(missing).toEqual([])
+  for (const kind of ['ps5', 'xbox'] as const) {
+    const missing = [...asked].filter(key => buttonsFor(key, kind)[0] === key)
+    expect(missing).toEqual([])
+  }
 })

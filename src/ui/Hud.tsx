@@ -357,7 +357,7 @@ function GearAndFuel({ spec }: { spec: AircraftSpec }) {
   )
 }
 
-/** Fuel dump switch beside the fuel gauge, lit while fuel streams overboard. Also the - key or its PS5 buttons. */
+/** Fuel dump switch beside the fuel gauge, lit while fuel streams overboard. Also the - key or its controller buttons. */
 function DumpButton() {
   const button = useRef<HTMLButtonElement>(null)
   const hint = buttonsFor('-', usePrompts()).join(' ')
@@ -718,7 +718,7 @@ function switches(sim: FlightSim, controls: Controls) {
 
 /** Takeoff steps before the first flight, landing steps when low and slowing down or back on the ground. */
 function Checklists({ spec }: { spec: AircraftSpec }) {
-  const pad = usePrompts() === 'ps5'
+  const pad = usePrompts() !== 'keyboard'
   const { takeoff, landing } = useMemo(() => {
     if (spec.rotor) return rotorSteps(spec, pad)
     const airliner = spec.shape.type === 'airliner'
@@ -1107,7 +1107,7 @@ function Notices({ spec }: { spec: AircraftSpec }) {
             ? 'Autopilot on: turn the heading and altitude knobs with [Arrows]'
             : 'Autopilot off'
         } else if (now.modes !== was.modes && now.modes) {
-          notice = modeNotice(promptsFor(game.getState()) === 'ps5')
+          notice = modeNotice(promptsFor(game.getState()) !== 'keyboard')
         } else if (now.autothrottle !== was.autothrottle) {
           notice = now.autothrottle
             ? 'Autothrottle on: set the speed with [W] and [S]'

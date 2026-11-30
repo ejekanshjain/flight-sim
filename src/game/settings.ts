@@ -53,7 +53,7 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Graphic
   }
 }
 
-export type ControlsChoice = 'auto' | 'keyboard' | 'ps5'
+export type ControlsChoice = 'auto' | 'keyboard' | 'ps5' | 'xbox'
 
 /** Everything the player chooses that the game remembers between visits. */
 export type Settings = {
@@ -129,7 +129,7 @@ export function loadSettings(): Settings {
       map: oneOf(stored.map, ['small', 'large', 'hidden'], defaults.map),
       camera: oneOf(stored.camera, ['chase', 'cockpit'], defaults.camera),
       graphics: readGraphics(stored.graphics),
-      controls: oneOf(stored.controls, ['auto', 'keyboard', 'ps5'], defaults.controls),
+      controls: oneOf(stored.controls, ['auto', 'keyboard', 'ps5', 'xbox'], defaults.controls),
       aircraft: typeof stored.aircraft === 'string' ? stored.aircraft : defaults.aircraft,
       departure: typeof stored.departure === 'string' ? stored.departure : defaults.departure,
       destination: typeof stored.destination === 'string' ? stored.destination : null

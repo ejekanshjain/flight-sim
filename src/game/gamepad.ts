@@ -24,31 +24,70 @@ export type ControllerHost = {
   toggleEngines(): void
 }
 
-/** Buttons in the browser's standard layout, named as on a DualSense. */
-export const BUTTON_NAMES = [
-  '✕',
-  '○',
-  '□',
-  '△',
-  'L1',
-  'R1',
-  'L2',
-  'R2',
-  'Create',
-  'Options',
-  'L3',
-  'R3',
-  'D-pad ↑',
-  'D-pad ↓',
-  'D-pad ←',
-  'D-pad →',
-  'PS',
-  'Touchpad'
-]
+/** The two families of controller, which name their buttons differently. */
+export type PadKind = 'ps5' | 'xbox'
+
+/**
+ * Buttons in the browser's standard layout, which PS5 and Xbox controllers share, named as on
+ * each. An Xbox controller has a Share button in place of the touchpad, on Series models only.
+ */
+export const BUTTON_NAMES: Record<PadKind, string[]> = {
+  ps5: [
+    '✕',
+    '○',
+    '□',
+    '△',
+    'L1',
+    'R1',
+    'L2',
+    'R2',
+    'Create',
+    'Options',
+    'L3',
+    'R3',
+    'D-pad ↑',
+    'D-pad ↓',
+    'D-pad ←',
+    'D-pad →',
+    'PS',
+    'Touchpad'
+  ],
+  xbox: [
+    'Ⓐ',
+    'Ⓑ',
+    'Ⓧ',
+    'Ⓨ',
+    'LB',
+    'RB',
+    'LT',
+    'RT',
+    'View',
+    'Menu',
+    'LS',
+    'RS',
+    'D-pad ↑',
+    'D-pad ↓',
+    'D-pad ←',
+    'D-pad →',
+    'Xbox',
+    'Share'
+  ]
+}
+
+/**
+ * Sony controllers by name or maker number. A DualSense often calls itself just "Wireless
+ * Controller", as an Xbox one does with "Xbox" in front. Every other is named like an Xbox one.
+ */
+export function padKind(id: string): PadKind {
+  if (/xbox|045e/i.test(id)) return 'xbox'
+  return /054c|dualsense|dualshock|playstation|wireless controller/i.test(id) ? 'ps5' : 'xbox'
+}
+
 const CROSS = 0
 const CIRCLE = 1
 const CREATE = 8
 const OPTIONS = 9
+export const TOUCHPAD = 17
 // L3 starts the engines, switching on the battery and fuel pumps first
 const ENGINES_BUTTON = 10
 const DPAD: Record<Direction, number> = { up: 12, down: 13, left: 14, right: 15 }
@@ -66,10 +105,10 @@ export const BUTTON_KEYS: Record<number, string> = {
   [CREATE]: 'Tab', // Bombsight
   [OPTIONS]: 'Escape', // Pause and resume
   11: 'KeyZ', // Autopilot
-  17: 'KeyM' // Map
+  [TOUCHPAD]: 'KeyM' // Map
 }
 
-/** The key each button stands in for while Create is held. */
+/** The key each button stands in for while Create (View on Xbox) is held. */
 export const CREATE_KEYS: Record<number, string> = {
   [CROSS]: 'KeyR', // Reverse thrust
   [CIRCLE]: 'KeyP', // Parking brake
@@ -85,7 +124,8 @@ export const CREATE_KEYS: Record<number, string> = {
   [DPAD.up]: 'Digit2',
   [DPAD.right]: 'Digit3',
   [DPAD.down]: 'Digit4',
-  17: 'KeyY' // Level change
+  [OPTIONS]: 'KeyM', // Map, for an Xbox controller, which has no touchpad
+  [TOUCHPAD]: 'KeyY' // Level change
 }
 // Stick travel ignored around the middle, where a resting stick drifts
 const DEAD_ZONE = 0.1
@@ -135,15 +175,15 @@ export class Controller {
   private lastSink = 0
   private rumbleClock = 0
 
-  /** Reads the controller and moves the controls. Returns true while one is connected. */
-  update(dt: number, host: ControllerHost) {
+  /** Reads the controller and moves the controls. Returns its kind while one is connected. */
+  update(dt: number, host: ControllerHost): PadKind | null {
     const pad = navigator.getGamepads?.().find(candidate => candidate?.connected) ?? null
     const { analog } = host.pilot
     // Browsers that cannot lay a controller out the standard way report it unmapped
     if (pad?.mapping !== 'standard') {
       if (this.active) this.releaseAll(host)
       this.active = false
-      return false
+      return null
     }
     if (!this.active) {
       // The press that wakes the controller up does nothing else
@@ -183,7 +223,7 @@ export class Controller {
     }
     this.lookAround(dt, host)
     this.rumble(dt, pad, host)
-    return true
+    return padKind(pad.id)
   }
 
   private press(index: number, host: ControllerHost) {
@@ -200,7 +240,7 @@ export class Controller {
       this.waiting.clear()
       return
     }
-    if (this.down.has(CREATE) && index !== OPTIONS) {
+    if (this.down.has(CREATE)) {
       this.createAlone = false
       this.act(index, true, host)
     } else if (index in CREATE_KEYS) this.waiting.set(index, COMBO_WINDOW)

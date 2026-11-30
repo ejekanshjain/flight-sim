@@ -22,7 +22,7 @@ import { findCollision } from './collision'
 import { AirCombat, type CombatEvent } from './combat'
 import type { DemolitionEvent } from './demolition'
 import { Effects } from './effects'
-import { Controller, type MenuPad } from './gamepad'
+import { Controller, type MenuPad, type PadKind } from './gamepad'
 import { Gpws } from './gpws'
 import { Look } from './look'
 import {
@@ -100,18 +100,18 @@ export type GameState = {
   destination: Airport | null
   /** Aircraft in the world right now. */
   flown: AircraftSpec
-  /** True while a game controller is connected, which hides the touch controls. */
-  gamepad: boolean
+  /** The game controller connected, which hides the touch controls, or null. */
+  gamepad: PadKind | null
   /** The full instrument panel, which phones hide behind a button. */
   instruments: boolean
-  /** Whether help and steps name keys or PS5 buttons, or follow a connected controller. */
+  /** Whether help and steps name keys or controller buttons, or follow a connected controller. */
   controls: ControlsChoice
 }
 
 /** The controls that help and steps name right now. */
 export const promptsFor = (state: GameState): Prompts => {
   if (state.controls !== 'auto') return state.controls
-  return state.gamepad ? 'ps5' : 'keyboard'
+  return state.gamepad ?? 'keyboard'
 }
 
 /** Mean wind speed in m/s for each setting. */
@@ -217,7 +217,7 @@ class Game {
     bombsight: false,
     photo: false,
     photoHint: true,
-    gamepad: false,
+    gamepad: null,
     instruments: false,
     ...savedState(),
     crash: null,

@@ -119,7 +119,7 @@ export type Failure = {
 /** One step. Text marks keys in square brackets, such as [W]. */
 export type Objective = {
   text: string
-  /** The step for a PS5 controller, where it differs by more than the names of the buttons. */
+  /** The step for a PS5 or Xbox controller, where it differs by more than the names of the buttons. */
   padText?: string
   done: (context: MissionContext) => boolean
   /** Seconds the condition must hold before the step counts. */

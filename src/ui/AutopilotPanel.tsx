@@ -21,7 +21,7 @@ const REPEAT_EVERY = 70
 const BUTTON =
   'pointer-events-auto rounded-sm border border-panel-edge bg-bezel px-1.5 py-0.5 text-xs font-bold tracking-wide text-marking/70 hover:bg-panel-edge data-[on=true]:border-go data-[on=true]:text-go'
 
-/** Mode button that lights while its mode is active, labelled with its key or PS5 buttons. */
+/** Mode button that lights while its mode is active, labelled with its key or controller buttons. */
 function ModeButton(props: {
   mode: Mode
   lamp: (index: number) => (element: HTMLButtonElement | null) => void
@@ -31,7 +31,7 @@ function ModeButton(props: {
   const prompts = usePrompts()
   // The controller has no button for some modes, so their keys stay out of its way
   const hints = buttonsFor(hint, prompts)
-  const shown = prompts === 'ps5' && hints[0] === hint ? '' : hints.join(' ')
+  const shown = prompts !== 'keyboard' && hints[0] === hint ? '' : hints.join(' ')
   return (
     <button
       ref={props.lamp(props.index)}

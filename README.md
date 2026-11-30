@@ -4,7 +4,7 @@ A flight simulator that runs in your browser. Fly twelve real aircraft, from a C
 
 **Play it live: [flight-sim-ten-blue.vercel.app](https://flight-sim-ten-blue.vercel.app/)**
 
-No download or sign-in. Fly with a keyboard, a PS5 controller, or touch sticks on a phone or tablet held sideways.
+No download or sign-in. Fly with a keyboard, a PS5 or Xbox controller, or touch sticks on a phone or tablet held sideways.
 
 A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.app](https://flight-sim-vr.vercel.app/), and find its source at [jkugsiya/flight-sim-vr](https://github.com/jkugsiya/flight-sim-vr).
 
@@ -83,30 +83,32 @@ These are the main keys. The menu lists every control under **Controls**.
 | M            | Enlarge or hide the map                                            | Enlarge or hide the map                |
 | Esc          | Pause                                                              | Pause                                  |
 
-### PS5 Controller
+### PS5 and Xbox Controllers
 
-Plug in or pair a DualSense, then press any button. It works in desktop and mobile browsers, and the touch controls hide while it is connected. Every step, hint, and help page then names PS5 buttons. To pick the controls yourself, set **Controls** to Keyboard or PS5 Controller under **Settings**.
+Plug in or pair a DualSense or an Xbox controller, then press any button. They work in desktop and mobile browsers, and the touch controls hide while one is connected. Every step, hint, and help page then names that controller's buttons. Other controllers with the Xbox layout work too and show Xbox names. To pick the controls yourself, set **Controls** under **Settings**.
 
-The sticks work like a drone controller. Hold Create to give the other buttons a second action:
+The sticks work like a drone controller. Hold Create (View on Xbox) to give the other buttons a second action:
 
-| Control     | Does                                                   | With Create held                      |
-| ----------- | ------------------------------------------------------ | ------------------------------------- |
-| Left stick  | Throttle and rudder. In the helicopter, climb and turn |                                       |
-| Right stick | Pitch and roll                                         |                                       |
-| ✕           | Fire                                                   | Reverse thrust                        |
-| ○           | Wheel brakes while held. In a fight, drop flares       | Parking brake                         |
-| □           | Landing gear                                           | Airbrake                              |
-| △           | Chase or cockpit view                                  | Keep the view on the runway           |
-| L1          | Flaps up                                               | Landing lights                        |
-| R1          | Flaps down                                             | Pick the next approach                |
-| L2          | Trim nose down                                         | Dump fuel                             |
-| R2          | Trim nose up                                           | Let the autopilot fly the approach    |
-| L3          | Start every engine                                     | Autothrottle                          |
-| R3          | Autopilot                                              | Fly the flight plan                   |
-| D-pad       | Look around while held                                 | Engines 1 to 4: left, up, right, down |
-| Touchpad    | Enlarge or hide the map                                | Level change                          |
-| Create      | Tap to open the bombsight                              |                                       |
-| Options     | Pause                                                  | Pause                                 |
+| PS5      | Xbox     | Does                                                   | With Create or View held              |
+| -------- | -------- | ------------------------------------------------------ | ------------------------------------- |
+| L stick  | L stick  | Throttle and rudder. In the helicopter, climb and turn |                                       |
+| R stick  | R stick  | Pitch and roll                                         |                                       |
+| ✕        | A        | Fire                                                   | Reverse thrust                        |
+| ○        | B        | Wheel brakes while held. In a fight, drop flares       | Parking brake                         |
+| □        | X        | Landing gear                                           | Airbrake                              |
+| △        | Y        | Chase or cockpit view                                  | Keep the view on the runway           |
+| L1       | LB       | Flaps up                                               | Landing lights                        |
+| R1       | RB       | Flaps down                                             | Pick the next approach                |
+| L2       | LT       | Trim nose down                                         | Dump fuel                             |
+| R2       | RT       | Trim nose up                                           | Let the autopilot fly the approach    |
+| L3       | LS       | Start every engine                                     | Autothrottle                          |
+| R3       | RS       | Autopilot                                              | Fly the flight plan                   |
+| D-pad    | D-pad    | Look around while held                                 | Engines 1 to 4: left, up, right, down |
+| Touchpad | Share    | Enlarge or hide the map                                | Level change                          |
+| Create   | View     | Tap to open the bombsight                              |                                       |
+| Options  | Menu     | Pause                                                  | Enlarge or hide the map               |
+
+An Xbox controller has no touchpad, so View and Menu together work the map. Only Series controllers have a Share button, and some browsers don't report it, so level change may need the keyboard on Xbox.
 
 An engine's button shuts it down, and on a burning engine that is already off it fires the extinguisher.
 

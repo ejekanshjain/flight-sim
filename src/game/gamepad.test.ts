@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { HANGAR } from '../sim/aircraft'
 import { FlightSim, type Ground } from '../sim/flight-sim'
-import { Controller, type MenuPad } from './gamepad'
+import { Controller, type MenuPad, padKind } from './gamepad'
 import { Look } from './look'
 import { Pilot } from './pilot'
 
@@ -29,6 +29,7 @@ function setup() {
     toggleEngines: () => used.push('engines')
   }
   const pad = {
+    id: 'Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
     connected: true,
     mapping: 'standard',
     axes: [0, 0, 0, 0],
@@ -55,7 +56,7 @@ test('a drone-style controller steers, and each button works its key once per pr
   const { pilot, used, pad, pads, step, hold, wait } = setup()
   // Left stick full up and a little right, right stick full right, the rest resting
   pad.axes = [0.5, -1, 1, 0.05]
-  expect(step()).toBe(true)
+  expect(step()).toBe('ps5')
   expect(pilot.analog).toMatchObject({ lever: 1, roll: 1, pitch: 0 })
   // Softened near the middle: half travel gives less than half
   expect(pilot.analog.yaw).toBeGreaterThan(0)
@@ -70,7 +71,7 @@ test('a drone-style controller steers, and each button works its key once per pr
 
   // Unplugged, the controls centre
   pads.pop()
-  expect(step()).toBe(false)
+  expect(step()).toBe(null)
   expect(pilot.analog).toEqual({ pitch: 0, roll: 0, yaw: 0, lever: 0 })
 })
 
@@ -127,7 +128,7 @@ test('Create changes what the other buttons do, and works the bombsight on its o
 })
 
 test('a menu takes the buttons, and the press that wakes the controller does nothing', () => {
-  const { used, host, pad, step, hold } = setup()
+  const { used, host, pad, step, hold, wait } = setup()
   const did: string[] = []
   host.menu = {
     move: direction => did.push(direction),
@@ -152,5 +153,24 @@ test('a menu takes the buttons, and the press that wakes the controller does not
   expect(did.slice(-2)).toEqual(['right', 'scroll up'])
   // Options still resumes the flight
   hold(9)
+  wait()
   expect(used).toEqual(['Escape'])
+})
+
+test('Sony controllers are named as PS5 ones, and every other as an Xbox one', () => {
+  expect(padKind('DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c)')).toBe('ps5')
+  expect(padKind('054c-0ce6-Wireless Controller')).toBe('ps5')
+  expect(padKind('Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)')).toBe(
+    'xbox'
+  )
+  expect(padKind('8BitDo Pro 2 (STANDARD GAMEPAD)')).toBe('xbox')
+})
+
+test('Create (View on Xbox) with Options (Menu) opens the map, for pads with no touchpad', () => {
+  const { used, hold, wait } = setup()
+  hold(8)
+  hold(8, 9)
+  hold()
+  wait()
+  expect(used).toEqual(['KeyM'])
 })

@@ -61,7 +61,7 @@ const CATEGORY_NOTES: Record<MissionCategory, string> = {
 
 /** A step, worded for the controls in use. */
 function ObjectiveText({ objective }: { objective: Objective }) {
-  const pad = usePrompts() === 'ps5'
+  const pad = usePrompts() !== 'keyboard'
   return <KeyText text={(pad && objective.padText) || objective.text} />
 }
 
