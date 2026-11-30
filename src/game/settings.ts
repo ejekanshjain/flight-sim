@@ -65,6 +65,8 @@ export type Settings = {
   map: 'small' | 'large' | 'hidden'
   camera: 'chase' | 'cockpit'
   graphics: Graphics
+  /** Draws at most 60 frames a second, so fast screens do not run the computer hot. */
+  frameCap: boolean
   /** Which controls help and steps name. Auto follows whether a controller is connected. */
   controls: ControlsChoice
   /** Free flight choices: aircraft id and airport codes. */
@@ -82,6 +84,7 @@ export const DEFAULT_SETTINGS: Settings = {
   map: 'small',
   camera: 'chase',
   graphics: GRAPHICS_PRESETS.high,
+  frameCap: true,
   controls: 'auto',
   aircraft: 'c172',
   departure: 'CBI',
@@ -129,6 +132,7 @@ export function loadSettings(): Settings {
       map: oneOf(stored.map, ['small', 'large', 'hidden'], defaults.map),
       camera: oneOf(stored.camera, ['chase', 'cockpit'], defaults.camera),
       graphics: readGraphics(stored.graphics),
+      frameCap: oneOf(stored.frameCap, [true, false], defaults.frameCap),
       controls: oneOf(stored.controls, ['auto', 'keyboard', 'ps5', 'xbox'], defaults.controls),
       aircraft: typeof stored.aircraft === 'string' ? stored.aircraft : defaults.aircraft,
       departure: typeof stored.departure === 'string' ? stored.departure : defaults.departure,

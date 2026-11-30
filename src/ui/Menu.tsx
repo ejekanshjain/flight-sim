@@ -576,6 +576,7 @@ export function Menu() {
   const arrival = useGame(state => state.arrival)
   const mission = useGame(state => state.mission)
   const result = useGame(state => state.missionResult)
+  const softwareGraphics = useGame(state => state.softwareGraphics)
   const [mode, setMode] = useState<'free' | 'missions'>('free')
   const touch = useMedia(TOUCH_QUERY)
   const pad = usePrompts() !== 'keyboard'
@@ -634,6 +635,13 @@ export function Menu() {
             />
           )}
         </header>
+        {softwareGraphics && (
+          <p role="alert" className="border-amber bg-amber/15 mt-4 rounded-sm border-2 px-3 py-2">
+            <strong>Your browser is drawing the game without your graphics card.</strong> This makes
+            it slow and hot. Turn on hardware acceleration in your browser settings, then restart
+            the browser.
+          </p>
+        )}
         {pad && (
           <MenuPadHelp
             lists={mode === 'free' && choosing && !mission}
@@ -779,6 +787,7 @@ function ReferenceTabs() {
   const muted = useGame(state => state.muted)
   const coach = useGame(state => state.coach)
   const graphics = useGame(state => state.graphics)
+  const frameCap = useGame(state => state.frameCap)
   const weather = useGame(state => state.weather)
   const time = useGame(state => state.time)
   const controls = useGame(state => state.controls)
@@ -969,9 +978,18 @@ function ReferenceTabs() {
             ]}
             onChange={sharp => game.setGraphics({ sharp: sharp === 'full' })}
           />
+          <Choice
+            label="Frame Rate"
+            value={frameCap ? 'capped' : 'unlimited'}
+            options={[
+              ['capped', 'Up to 60'],
+              ['unlimited', 'Unlimited']
+            ]}
+            onChange={value => game.setFrameCap(value === 'capped')}
+          />
           <p className="text-sm leading-snug opacity-75">
-            Lower settings run faster on older computers. The frame rate shows in the top bar while
-            you fly.
+            Lower settings run faster on older computers. Up to 60 keeps fast screens cooler and
+            quieter. The frame rate shows in the top bar while you fly.
           </p>
         </div>
       )}

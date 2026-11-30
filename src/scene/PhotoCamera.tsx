@@ -33,12 +33,11 @@ const step = new Vector3()
 
 /**
  * The free camera of photo mode. On entry it takes over from wherever the flight's view
- * was and stops the render clock, so the sea, rain, and lights hold still. On exit it puts
- * the view back exactly and restarts the clock from that moment.
+ * was, while the frame loop holds the scene clock still. On exit it puts the view back
+ * exactly.
  */
 export function PhotoCamera() {
   const camera = useThree(state => state.camera) as PerspectiveCamera
-  const clock = useThree(state => state.clock)
   const canvas = useThree(state => state.gl.domElement)
   const photo = useRef({
     on: false,
@@ -48,7 +47,7 @@ export function PhotoCamera() {
     roll: 0,
     // The mouse position while dragging, or null
     drag: null as { x: number; y: number } | null,
-    // performance.now() of the last frame, since the stopped clock gives no delta
+    // performance.now() of the last frame, since the held clock gives no delta
     last: 0,
     saved: { position: new Vector3(), quaternion: new Quaternion(), up: new Vector3(), fov: 0 }
   })
@@ -73,7 +72,6 @@ export function PhotoCamera() {
         p.pitch = angles.x
         p.roll = angles.z
         p.last = performance.now()
-        clock.stop()
         canvas.style.cursor = 'grab'
         return
       }
@@ -82,10 +80,6 @@ export function PhotoCamera() {
       camera.up.copy(saved.up)
       camera.fov = saved.fov
       camera.updateProjectionMatrix()
-      // Resume from now rather than restart, so the clock's time carries on without a jump
-      clock.oldTime = performance.now()
-      clock.running = true
-      clock.autoStart = true
       canvas.style.cursor = ''
     }
     const keyDown = (event: KeyboardEvent) => {
@@ -143,7 +137,7 @@ export function PhotoCamera() {
       canvas.removeEventListener('pointercancel', pointerUp)
       canvas.removeEventListener('wheel', wheel)
     }
-  }, [camera, clock, canvas])
+  }, [camera, canvas])
 
   useFrame(() => {
     const p = photo.current

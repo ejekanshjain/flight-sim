@@ -84,6 +84,10 @@ export type GameState = {
   /** The map starts small. M enlarges it, then hides it. */
   map: MapSize
   graphics: Graphics
+  /** At most 60 frames a second, or as many as the computer can draw. */
+  frameCap: boolean
+  /** The browser draws without the graphics card, which makes the game slow and hot. */
+  softwareGraphics: boolean
   weather: Weather
   time: TimeOfDay
   crash: CrashReason | null
@@ -219,6 +223,7 @@ class Game {
     photoHint: true,
     gamepad: null,
     instruments: false,
+    softwareGraphics: false,
     ...savedState(),
     crash: null,
     crashShown: false,
@@ -512,6 +517,9 @@ class Game {
   toggleMuted = () => this.change({ muted: !this.state.muted })
   setCoach = (on: boolean) => this.change({ coach: on })
   setControls = (controls: ControlsChoice) => this.change({ controls })
+  setFrameCap = (on: boolean) => this.change({ frameCap: on })
+  /** Records whether the browser draws without the graphics card, for the menu to warn. */
+  setSoftwareGraphics = (software: boolean) => this.setState({ softwareGraphics: software })
   /** Enters or leaves the bombsight. It only opens with bombs aboard. */
   toggleBombsight = () => {
     const { bombs } = this
@@ -571,6 +579,7 @@ class Game {
       map: this.state.map,
       camera: this.state.camera,
       graphics: this.state.graphics,
+      frameCap: this.state.frameCap,
       controls: this.state.controls,
       aircraft: free.selected.id,
       departure: free.departure.code,
@@ -1115,6 +1124,7 @@ function savedState() {
     coach: saved.coach,
     map: saved.map,
     graphics: saved.graphics,
+    frameCap: saved.frameCap,
     controls: saved.controls,
     weather: saved.weather,
     time: saved.time,

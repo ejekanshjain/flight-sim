@@ -1,4 +1,6 @@
-import { Canvas, useFrame } from '@react-three/fiber'
+import { advance, Canvas, useFrame, useThree } from '@react-three/fiber'
+import { useEffect } from 'react'
+import type { WebGLRenderer } from 'three'
 import { game, useGame } from '../game/game'
 import { AirCombat } from './AirCombat'
 import { Aircraft } from './Aircraft'
@@ -28,6 +30,47 @@ function Simulation() {
   return null
 }
 
+// Frames come at most this often while the cap is on
+const CAPPED_INTERVAL = 1000 / 60
+// Milliseconds a screen refresh may come early and still draw, so a 60 Hz screen keeps
+// every frame
+const EARLY = 2
+
+/**
+ * Draws each frame in place of the renderer's own loop. With the cap on, it skips screen
+ * refreshes to draw at most 60 frames a second, so 120 Hz and faster screens run cooler.
+ * Photo mode holds the scene clock still, which freezes the water and blinking lights.
+ */
+function FrameLoop() {
+  const clock = useThree(state => state.clock)
+  useEffect(() => {
+    let last: number | null = null
+    let next = 0
+    let id = requestAnimationFrame(function draw(now) {
+      id = requestAnimationFrame(draw)
+      const { frameCap, photo } = game.getState()
+      if (frameCap) {
+        if (now < next - EARLY) return
+        // Kept in step with the refreshes, and caught up after a stall without a burst
+        next = Math.min(Math.max(next + CAPPED_INTERVAL, now), now + CAPPED_INTERVAL)
+      }
+      const seconds = last === null || photo ? 0 : (now - last) / 1000
+      last = now
+      advance(clock.elapsedTime + seconds)
+    })
+    return () => cancelAnimationFrame(id)
+  }, [clock])
+  return null
+}
+
+/** True when the browser draws with the processor instead of the graphics card. */
+function drawsInSoftware(gl: WebGLRenderer) {
+  const context = gl.getContext()
+  const info = context.getExtension('WEBGL_debug_renderer_info')
+  const name = String(context.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : context.RENDERER))
+  return /swiftshader|llvmpipe|softpipe|software|basic render driver/i.test(name)
+}
+
 export function Scene() {
   const shadows = useGame(state => state.graphics.shadows !== 'off')
   // Sharp draws every pixel of a high-density screen
@@ -39,9 +82,13 @@ export function Scene() {
       dpr={sharp ? [1, 2] : 1}
       camera={{ fov: 58, near: 1, far: 60_000 }}
       // Depth precision spread evenly from 1 m to 60 km, so the sea and gently sloping
-      // beaches far away stay apart instead of flickering through each other
-      gl={{ logarithmicDepthBuffer: true }}
+      // beaches far away stay apart instead of flickering through each other. Laptops with
+      // two graphics chips use the faster one.
+      gl={{ logarithmicDepthBuffer: true, powerPreference: 'high-performance' }}
+      frameloop="never"
+      onCreated={({ gl }) => game.setSoftwareGraphics(drawsInSoftware(gl))}
     >
+      <FrameLoop />
       <color attach="background" args={[HORIZON_COLOR]} />
       <fogExp2 attach="fog" args={[HORIZON_COLOR, FOG_DENSITY]} />
       <Simulation />
