@@ -44,11 +44,15 @@ function setup() {
     })
     step()
   }
-  return { sim, pilot, used, host, pad, pads, step, hold }
+  /** Keeps the buttons as they are for a while, past the wait for Create. */
+  const wait = (seconds = 0.2) => {
+    for (let time = 0; time < seconds; time += 0.02) step()
+  }
+  return { sim, pilot, used, host, pad, pads, step, hold, wait }
 }
 
 test('a drone-style controller steers, and each button works its key once per press', () => {
-  const { pilot, used, pad, pads, step, hold } = setup()
+  const { pilot, used, pad, pads, step, hold, wait } = setup()
   // Left stick full up and a little right, right stick full right, the rest resting
   pad.axes = [0.5, -1, 1, 0.05]
   expect(step()).toBe(true)
@@ -60,7 +64,7 @@ test('a drone-style controller steers, and each button works its key once per pr
   // Square lowers the gear once, however long it is held; L3 starts the engines
   const gear = pilot.controls.gearDown
   hold(2, 10)
-  step()
+  wait()
   expect(pilot.controls.gearDown).toBe(!gear)
   expect(used).toEqual(['KeyG', 'engines'])
 
@@ -71,19 +75,38 @@ test('a drone-style controller steers, and each button works its key once per pr
 })
 
 test('Create changes what the other buttons do, and works the bombsight on its own', () => {
-  const { sim, pilot, used, host, step, hold } = setup()
+  const { sim, pilot, used, host, step, hold, wait } = setup()
   step()
-  // Circle brakes, and with Create sets the parking brake. The brakes let go with the button,
-  // even once Create is down.
+  // Circle held alone brakes. Create pressed well after it changes nothing, and the brakes
+  // let go with the button.
   hold(1)
+  wait()
   hold(1, 8)
   hold(8)
   pilot.update(0.02, sim)
   expect(pilot.controls.brake).toBe(0)
+  hold()
+  expect(used).toEqual(['Space'])
+
+  // With Create, Circle sets the parking brake: Create first, or Circle a moment before it
+  used.length = 0
   hold(8, 1)
   hold(8)
   hold()
-  expect(used).toEqual(['Space', 'KeyP'])
+  wait()
+  hold(1)
+  step()
+  hold(1, 8)
+  hold()
+  wait()
+  expect(used).toEqual(['KeyP', 'KeyP'])
+  expect(pilot.controls.brake).toBe(0)
+
+  // A quick tap of Circle alone still brakes, once it is clear Create is not coming
+  used.length = 0
+  hold(1)
+  hold()
+  expect(used).toEqual(['Space'])
 
   used.length = 0
   hold(8)

@@ -100,6 +100,9 @@ const MENU_REPEAT_AFTER = 0.4
 const MENU_REPEAT_EVERY = 0.14
 // Pixels per second the right stick scrolls a menu
 const MENU_SCROLL = 1100
+// Seconds a button with a Create action waits for Create, so a combination still works when
+// the other button goes down a moment first
+const COMBO_WINDOW = 0.15
 
 /** Stick travel past the dead zone, softened near the middle for small corrections. */
 export function shape(value: number) {
@@ -122,6 +125,8 @@ export class Controller {
   private active = false
   /** True while Create is held and no other button has been pressed with it. */
   private createAlone = false
+  /** Buttons just pressed, and seconds left for Create to join them. */
+  private readonly waiting = new Map<number, number>()
   private lookHeld = false
   private menuHeld: Direction | null = null
   private menuClock = 0
@@ -163,6 +168,14 @@ export class Controller {
         this.release(index, host)
       }
     })
+    // Pressed alone after all: do the button's own action
+    for (const [index, left] of this.waiting) {
+      if (left > dt) this.waiting.set(index, left - dt)
+      else {
+        this.waiting.delete(index)
+        this.act(index, false, host)
+      }
+    }
     if (host.menu) {
       this.moveInMenu(dt, leftX, leftY, host.menu)
       const scroll = shape(rightY)
@@ -180,12 +193,23 @@ export class Controller {
       return
     }
     if (index === CREATE) {
-      this.createAlone = true
+      // Buttons pressed a moment before Create join it. With any other button held, letting
+      // go of Create is not a tap on its own.
+      this.createAlone = this.down.size === 1
+      for (const waiting of this.waiting.keys()) this.act(waiting, true, host)
+      this.waiting.clear()
       return
     }
-    const combined = this.down.has(CREATE) && index !== OPTIONS
-    if (combined) this.createAlone = false
-    else if (index === ENGINES_BUTTON) {
+    if (this.down.has(CREATE) && index !== OPTIONS) {
+      this.createAlone = false
+      this.act(index, true, host)
+    } else if (index in CREATE_KEYS) this.waiting.set(index, COMBO_WINDOW)
+    else this.act(index, false, host)
+  }
+
+  /** Does a button's own action, or with `combined` its action with Create. */
+  private act(index: number, combined: boolean, host: ControllerHost) {
+    if (!combined && index === ENGINES_BUTTON) {
       host.toggleEngines()
       return
     }
@@ -201,11 +225,14 @@ export class Controller {
       if (shift) host.releaseKey('ShiftLeft')
       return
     }
-    this.sent.set(index, code)
     host.pressKey(code)
+    // A quick tap let go while it waited for Create still gets its press, then lets go
+    if (this.down.has(index)) this.sent.set(index, code)
+    else host.releaseKey(code)
   }
 
   private release(index: number, host: ControllerHost) {
+    if (this.waiting.delete(index)) this.act(index, false, host)
     if (index === CREATE && this.createAlone) {
       this.createAlone = false
       const code = BUTTON_KEYS[CREATE]
@@ -222,6 +249,7 @@ export class Controller {
     for (const code of this.sent.values()) host.releaseKey(code)
     this.sent.clear()
     this.down.clear()
+    this.waiting.clear()
     this.createAlone = false
     Object.assign(host.pilot.analog, { pitch: 0, roll: 0, yaw: 0, lever: 0 })
   }
@@ -247,8 +275,10 @@ export class Controller {
   /** Turns the view while the D-pad is held, and swings it back ahead once let go. */
   private lookAround(dt: number, host: ControllerHost) {
     // In a menu the D-pad moves the highlight, and with Create it works the engines
+    // A D-pad button still waiting for Create may yet pick an engine
     const free = !host.menu && !this.down.has(CREATE)
-    const held = (index: number) => (free && this.down.has(index) ? 1 : 0)
+    const held = (index: number) =>
+      free && this.down.has(index) && !this.waiting.has(index) ? 1 : 0
     const yaw = held(DPAD.left) - held(DPAD.right)
     const pitch = held(DPAD.up) - held(DPAD.down)
     const view = host.getState().camera
