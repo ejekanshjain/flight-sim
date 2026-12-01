@@ -4,6 +4,7 @@ import { BUTTON_NAMES } from '../game/gamepad'
 import { type AircraftSpec, HANGAR } from '../sim/aircraft'
 import type { CrashReason } from '../sim/flight-sim'
 import { AIRPORTS, type Airport } from '../world/island'
+import { CareerPanel } from './Career'
 import { Key, KeyText, usePrompts } from './Keys'
 import { MissionActions, MissionsPanel } from './Missions'
 import { useMenuPad } from './menuPad'
@@ -577,7 +578,7 @@ export function Menu() {
   const mission = useGame(state => state.mission)
   const result = useGame(state => state.missionResult)
   const softwareGraphics = useGame(state => state.softwareGraphics)
-  const [mode, setMode] = useState<'free' | 'missions'>('free')
+  const [mode, setMode] = useState<'free' | 'career' | 'missions'>('free')
   const touch = useMedia(TOUCH_QUERY)
   const pad = usePrompts() !== 'keyboard'
   const root = useRef<HTMLDivElement>(null)
@@ -597,7 +598,7 @@ export function Menu() {
   let summary = CRASH_REASONS[crash ?? 'terrain']
   if (status === 'menu') {
     summary =
-      'Twelve real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, nine islands, and twelve airports. Fly free, or take on a mission.'
+      'Twelve real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, nine islands, and twelve airports. Fly free, build a career, or take on a mission.'
   } else if (status === 'paused') {
     summary = 'The aircraft holds its position until you resume.'
   } else if (status === 'finished' && result) {
@@ -660,6 +661,7 @@ export function Menu() {
                 {(
                   [
                     ['free', 'Free Flight'],
+                    ['career', 'Career'],
                     ['missions', 'Missions']
                   ] as const
                 ).map(([name, label]) => (
@@ -676,7 +678,9 @@ export function Menu() {
                 ))}
               </div>
             )}
-            {mode === 'missions' && status !== 'paused' ? (
+            {mode === 'career' && status !== 'paused' ? (
+              <CareerPanel />
+            ) : mode === 'missions' && status !== 'paused' ? (
               <MissionsPanel />
             ) : (
               <>

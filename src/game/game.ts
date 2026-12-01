@@ -18,6 +18,18 @@ import {
 } from '../world/island'
 import { Sound } from './audio'
 import { Bombs, type Impact } from './bombs'
+import {
+  earned,
+  type Grade,
+  grade,
+  loadLogbook,
+  loadStars,
+  RANKS,
+  type Rank,
+  recordStars,
+  type Stars,
+  saveLogbook
+} from './career'
 import { findCollision } from './collision'
 import { AirCombat, type CombatEvent } from './combat'
 import type { DemolitionEvent } from './demolition'
@@ -25,13 +37,7 @@ import { Effects } from './effects'
 import { Controller, type MenuPad, type PadKind } from './gamepad'
 import { Gpws } from './gpws'
 import { Look } from './look'
-import {
-  combatSetup,
-  type Mission,
-  type MissionResult,
-  MissionRunner,
-  rememberPassed
-} from './missions'
+import { combatSetup, type Mission, type MissionResult, MissionRunner } from './missions'
 import { Navigator, planRoute } from './navigation'
 import { Pilot } from './pilot'
 import type { Prompts } from './prompts'
@@ -97,6 +103,12 @@ export type GameState = {
   /** The mission being flown, or null in free flight, and how it ended. */
   mission: Mission | null
   missionResult: MissionResult | null
+  /** The mission was started from the career, so the next flight follows the career. */
+  career: boolean
+  /** Best stars per mission, and the stars and promotion the last passed mission earned. */
+  stars: Stars
+  grade: Grade | null
+  promotion: Rank | null
   /** Aircraft and airport picked in the menu. They apply on the next start. */
   selected: AircraftSpec
   departure: Airport
@@ -202,6 +214,8 @@ class Game {
   readonly combat = new AirCombat()
   /** Where the player has turned the view with the mouse. */
   readonly look = new Look()
+  /** Time in the air and landings across every flight, saved when a flight stops. */
+  readonly logbook = loadLogbook()
   /** The menu on screen, while there is one, for the controller to work. */
   menu: MenuPad | null = null
   // A won bombing mission waiting for its last explosion to play out
@@ -229,7 +243,11 @@ class Game {
     crashShown: false,
     arrival: null,
     mission: null,
-    missionResult: null
+    missionResult: null,
+    career: false,
+    stars: loadStars(),
+    grade: null,
+    promotion: null
   }
   private time = 0
   /** Free flight settings, kept while a mission overrides them. */
@@ -326,7 +344,7 @@ class Game {
    * Starts a mission: its aircraft, weather, and starting point, keeping the free flight
    * settings to restore afterwards.
    */
-  startMission = (mission: Mission) => {
+  startMission = (mission: Mission, career = false) => {
     const spec = HANGAR.find(candidate => candidate.id === mission.aircraft)
     if (!spec) return
     if (!this.state.mission) {
@@ -338,6 +356,9 @@ class Game {
     this.setState({
       mission,
       missionResult: null,
+      career,
+      grade: null,
+      promotion: null,
       selected: spec,
       departure: AIRPORTS.find(airport => airport.code === code) ?? this.state.departure,
       destination: AIRPORTS.find(airport => airport.code === mission.destination) ?? null,
@@ -388,7 +409,7 @@ class Game {
 
   /** Flies the current mission again from the start. */
   retryMission = () => {
-    if (this.state.mission) this.startMission(this.state.mission)
+    if (this.state.mission) this.startMission(this.state.mission, this.state.career)
   }
 
   /** Ends any mission and puts the free flight settings back. */
@@ -628,7 +649,7 @@ class Game {
         if (this.effects.emitFlight(dt, this.sim, ISLAND_GROUND)) this.sound.chirp()
         this.burnEngines(dt)
         this.refuel(dt)
-        this.trackFlight()
+        this.trackFlight(dt)
         this.dropString(dt)
         for (const impact of this.bombs.update(dt, this.sim, ISLAND_GROUND)) this.blast(impact)
         for (const event of this.combat.update(dt, this.sim, ISLAND_GROUND, this.effects)) {
@@ -742,7 +763,10 @@ class Game {
     const onKeyUp = (event: KeyboardEvent) => this.releaseKey(event.code)
     const onBlur = () => this.pause()
     const wake = () => this.sound.wake()
+    // Closing the page mid-flight keeps the time flown so far
+    const onPageHide = () => saveLogbook(this.logbook)
     window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('pagehide', onPageHide)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
     window.addEventListener('keydown', wake)
@@ -753,6 +777,7 @@ class Game {
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('keydown', wake)
       window.removeEventListener('pointerdown', wake)
+      window.removeEventListener('pagehide', onPageHide)
     }
   }
 
@@ -819,10 +844,19 @@ class Game {
   private finishMission(result: MissionResult) {
     this.won = null
     const { mission } = this.state
-    if (result.passed && mission) rememberPassed(mission.id)
     this.pilot.releaseAll()
     this.gpws.alert = null
-    this.setState({ status: 'finished', missionResult: result })
+    if (!result.passed || !mission) {
+      this.setState({ status: 'finished', missionResult: result })
+      return
+    }
+    const { clean, time } = this.missions
+    const earnt = grade(mission, { clean, seconds: time, touchdown: result.touchdown })
+    const before = this.state.stars
+    const stars = recordStars(before, mission.id, earnt.stars)
+    // A checkride passed for the first time promotes the pilot
+    const promotion = RANKS.find(rank => !earned(rank, before) && earned(rank, stars)) ?? null
+    this.setState({ status: 'finished', missionResult: result, stars, grade: earnt, promotion })
   }
 
   /** Where the winning bomb landed, while the view circles its blast before the results. */
@@ -981,9 +1015,10 @@ class Game {
    * Notes the liftoff and the touchdown, and ends the flight once the aircraft is
    * parked on an apron with the parking brake set and the engines stopped.
    */
-  private trackFlight() {
+  private trackFlight(dt: number) {
     const { sim } = this
     if (!sim.onGround) {
+      this.logbook.seconds += dt
       this.sinkRate = -sim.verticalSpeed
       if (this.liftoffTime === null && sim.altitudeAgl > AIRBORNE_HEIGHT)
         this.liftoffTime = this.time
@@ -992,6 +1027,7 @@ class Game {
     if (this.sinkRate > 0) {
       this.touchdownRate = this.sinkRate
       this.sinkRate = 0
+      this.logbook.landings++
     }
     // Missions decide for themselves when parking ends the flight
     if (this.liftoffTime === null || this.state.mission) return
@@ -1100,6 +1136,10 @@ class Game {
   }
 
   private setState(patch: Partial<GameState>) {
+    // The logbook is saved whenever a flight stops, rather than every frame
+    if (patch.status && patch.status !== 'flying' && this.state.status === 'flying') {
+      saveLogbook(this.logbook)
+    }
     this.state = { ...this.state, ...patch }
     for (const listener of this.stateListeners) listener()
   }

@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useRef, useState } from 'react'
 import { bombAdvice, missileAdvice } from '../game/bombs'
+import { bonusFor, nextFlight, RANKS } from '../game/career'
 import { type Advice, landingAdvice } from '../game/coach'
 import { combatAdvice } from '../game/combat'
 import {
@@ -20,7 +21,6 @@ import {
   type Mission,
   type MissionCategory,
   type Objective,
-  passedMissions,
   type Rescue
 } from '../game/missions'
 import { HANGAR } from '../sim/aircraft'
@@ -68,19 +68,50 @@ function ObjectiveText({ objective }: { objective: Objective }) {
 const aircraftName = (mission: Mission) =>
   HANGAR.find(spec => spec.id === mission.aircraft)?.name ?? mission.aircraft
 
-function Button(props: { onClick: () => void; primary?: boolean; children: ReactNode }) {
+function Button(props: {
+  onClick: () => void
+  primary?: boolean
+  disabled?: boolean
+  children: ReactNode
+}) {
   return (
     <button
       type="button"
       data-primary={props.primary}
+      disabled={props.disabled}
       onClick={props.onClick}
-      className={`${FOCUS} border-ink rounded-sm border-2 px-4 py-2 text-left text-lg font-bold ${
-        props.primary ? 'bg-ink text-paper hover:bg-ink/85' : 'text-ink hover:bg-ink/10'
+      className={`${FOCUS} border-ink rounded-sm border-2 px-4 py-2 text-left text-lg font-bold disabled:cursor-not-allowed disabled:opacity-45 ${
+        props.primary
+          ? 'bg-ink text-paper enabled:hover:bg-ink/85'
+          : 'text-ink enabled:hover:bg-ink/10'
       }`}
     >
       {props.children}
     </button>
   )
+}
+
+/** Filled and empty stars for a best of 0 to 3, read out as a count. */
+export function StarRow({ count, className = '' }: { count: number; className?: string }) {
+  return (
+    <span className={`text-amber tracking-tight whitespace-nowrap ${className}`}>
+      <span aria-hidden="true">
+        {'★'.repeat(count)}
+        <span className="opacity-30">{'★'.repeat(3 - count)}</span>
+      </span>
+      <span className="sr-only">{count} of 3 stars</span>
+    </span>
+  )
+}
+
+/** What earns a mission's three stars. */
+function starTests(mission: Mission) {
+  const bonus = bonusFor(mission)
+  const clean = 'Fly clean, with no mission warning and no stall warning above 100 ft'
+  return [
+    'Complete every step: 1 star',
+    ...(bonus ? [`${clean}: 1 star`, `${bonus.text}: 1 star`] : [`${clean}: 2 stars`])
+  ]
 }
 
 /** Conditions a mission sets, such as fog at night, in a few words. */
@@ -101,13 +132,15 @@ function conditions(mission: Mission) {
 /** The mission list by category, with the chosen mission's briefing beside it. */
 export function MissionsPanel() {
   const [chosen, setChosen] = useState<Mission>(AVAILABLE[0])
-  const passed = passedMissions()
-  const done = AVAILABLE.filter(mission => passed.has(mission.id)).length
+  const stars = useGame(state => state.stars)
+  const done = AVAILABLE.filter(mission => stars[mission.id] > 0).length
+  const total = AVAILABLE.reduce((sum, mission) => sum + (stars[mission.id] ?? 0), 0)
   return (
     <div className="mt-5 grid gap-8 md:grid-cols-[5fr_6fr]">
       <div className="flex flex-col gap-3">
         <p className="text-sm opacity-75">
-          {done} of {AVAILABLE.length} missions passed.
+          {done} of {AVAILABLE.length} missions passed, with {total} of {AVAILABLE.length * 3}{' '}
+          stars.
         </p>
         {MISSION_CATEGORIES.map(category => (
           <div key={category}>
@@ -124,12 +157,9 @@ export function MissionsPanel() {
                     onClick={() => setChosen(mission)}
                     className={`${FOCUS} border-ink/30 hover:bg-ink/10 aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-paper flex w-full items-baseline gap-2 rounded-sm border px-3 py-1.5 text-left`}
                   >
-                    <span className="w-4 shrink-0 font-bold" aria-hidden="true">
-                      {passed.has(mission.id) ? '✓' : ''}
-                    </span>
-                    {passed.has(mission.id) && <span className="sr-only">Passed:</span>}
                     <span className="font-bold">{mission.title}</span>
                     <span className="ml-auto text-sm opacity-70">{aircraftName(mission)}</span>
+                    <StarRow count={stars[mission.id] ?? 0} className="text-sm" />
                   </button>
                 </li>
               ))}
@@ -137,20 +167,27 @@ export function MissionsPanel() {
           </div>
         ))}
       </div>
-      <Briefing mission={chosen} passed={passed.has(chosen.id)} />
+      <Briefing mission={chosen} />
     </div>
   )
 }
 
-/** Title, aircraft, story, steps, and the start button for one mission. */
-function Briefing({ mission, passed }: { mission: Mission; passed: boolean }) {
+/**
+ * Title, aircraft, story, steps, star tests, and the start button for one mission. In the
+ * career, `locked` says what opens it instead of the button.
+ */
+export function Briefing(props: { mission: Mission; career?: boolean; locked?: string }) {
+  const { mission } = props
+  const best = useGame(state => state.stars[mission.id] ?? 0)
   const extra = conditions(mission)
   return (
     <div className="flex flex-col gap-3">
       <div>
-        <p className="text-sm font-bold tracking-wider uppercase opacity-65">
-          {mission.category} · {aircraftName(mission)}
-          {passed && ' · Passed'}
+        <p className="flex items-baseline gap-2 text-sm font-bold tracking-wider uppercase">
+          <span className="opacity-65">
+            {mission.category} · {aircraftName(mission)}
+          </span>
+          {best > 0 && <StarRow count={best} className="ml-auto text-base" />}
         </p>
         <h2 className="text-2xl leading-tight font-bold">{mission.title}</h2>
         <p className="mt-1 leading-snug">
@@ -165,9 +202,23 @@ function Briefing({ mission, passed }: { mission: Mission; passed: boolean }) {
           </li>
         ))}
       </ol>
-      <Button primary onClick={() => game.startMission(mission)}>
-        Start Mission
-      </Button>
+      <div className="text-sm">
+        <p className="font-bold">Stars</p>
+        <ul className="mt-0.5 list-disc space-y-0.5 pl-5">
+          {starTests(mission).map(test => (
+            <li key={test}>{test}</li>
+          ))}
+        </ul>
+      </div>
+      {props.locked ? (
+        <p className="border-ink/40 rounded-sm border-2 border-dashed px-4 py-2 font-bold">
+          {props.locked}
+        </p>
+      ) : (
+        <Button primary onClick={() => game.startMission(mission, props.career)}>
+          {props.career ? 'Start Flight' : 'Start Mission'}
+        </Button>
+      )}
     </div>
   )
 }
@@ -176,22 +227,57 @@ function Briefing({ mission, passed }: { mission: Mission; passed: boolean }) {
 export function MissionActions({ mission }: { mission: Mission }) {
   const status = useGame(state => state.status)
   const result = useGame(state => state.missionResult)
-  const index = AVAILABLE.indexOf(mission)
-  const next = AVAILABLE[index + 1]
+  const career = useGame(state => state.career)
+  const stars = useGame(state => state.stars)
+  const earnt = useGame(state => state.grade)
+  const promotion = useGame(state => state.promotion)
   const passed = status === 'finished' && result?.passed
+  const next = career ? nextFlight(mission.id, stars) : AVAILABLE[AVAILABLE.indexOf(mission) + 1]
+  const opened = promotion && RANKS.filter(rank => rank.after === promotion.id)
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm font-bold tracking-wider uppercase opacity-65">
         {mission.category} · {aircraftName(mission)}
       </p>
       <h2 className="text-2xl leading-tight font-bold">{mission.title}</h2>
+      {promotion && (
+        <div className="bg-amber/20 border-amber rounded-sm border-2 px-4 py-2">
+          <p className="text-lg font-bold">Promoted to {promotion.title}</p>
+          {opened && opened.length > 0 && (
+            <p className="text-sm leading-snug">
+              Now open in the career: {opened.map(rank => rank.title).join(', ')}.
+            </p>
+          )}
+        </div>
+      )}
+      {passed && earnt && (
+        <div className="text-sm">
+          <p className="flex items-baseline gap-2 font-bold">
+            <StarRow count={earnt.stars} className="text-xl" />
+            {earnt.stars === 3
+              ? 'A perfect flight.'
+              : `Best so far: ${stars[mission.id]} of 3 stars.`}
+          </p>
+          <ul className="mt-1 space-y-0.5">
+            <li>✓ Every step done</li>
+            <li>
+              {earnt.clean ? '✓ Clean flight' : '✗ A warning sounded, so the flight was not clean'}
+            </li>
+            {earnt.bonus && (
+              <li>
+                {earnt.bonus.met ? '✓' : '✗'} {earnt.bonus.text} (yours: {earnt.bonus.yours})
+              </li>
+            )}
+          </ul>
+        </div>
+      )}
       {status === 'paused' && (
         <Button primary onClick={game.resume}>
           Resume Mission
         </Button>
       )}
       {passed && next && (
-        <Button primary onClick={() => game.startMission(next)}>
+        <Button primary onClick={() => game.startMission(next, career)}>
           Next: {next.title}
         </Button>
       )}

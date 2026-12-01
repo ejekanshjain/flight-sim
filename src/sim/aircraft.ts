@@ -1631,7 +1631,8 @@ const F22: AircraftSpec = {
   climbSpeed: 320,
   approachSpeed: 145,
   cruiseSpeed: 180,
-  runwayNeeded: 1400,
+  // Every strip on the map: it stops from approach speed well inside the 1,000 m one
+  runwayNeeded: 1000,
   gauges: fighterGauges('RPM %'),
   camera: { distance: 33, height: 8.5, eye: new Vector3(0, 1.3, -5.2) },
   shape: { type: 'fighter', variant: 'f22', paint: '#7b8389', accent: '#5a6268' }
@@ -1734,7 +1735,8 @@ const F35: AircraftSpec = {
   climbSpeed: 300,
   approachSpeed: 150,
   cruiseSpeed: 180,
-  runwayNeeded: 1400,
+  // Every strip on the map: it stops from approach speed well inside the 1,000 m one
+  runwayNeeded: 1000,
   gauges: fighterGauges('RPM %'),
   camera: { distance: 28, height: 7.5, eye: new Vector3(0, 1.2, -4.4) },
   shape: { type: 'fighter', variant: 'f35', paint: '#6f767d', accent: '#4c5359' }

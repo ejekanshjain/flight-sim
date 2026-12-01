@@ -248,6 +248,18 @@ test('brakes stop a Cessna landing roll within 350 m', () => {
   expect(-sim.position.z).toBeLessThan(350)
 })
 
+test('the fighters stop on the shortest strip, from approach speed with brakes and airbrake', () => {
+  for (const spec of [F22, find('f35')]) {
+    const sim = parked(spec)
+    sim.velocity.set(0, 0, -spec.approachSpeed * KNOT)
+    run(sim, controls({ brake: 1, speedBrake: true }), 40)
+    expect(sim.crash).toBeNull()
+    expect(sim.groundSpeed).toBeLessThan(0.3)
+    // Room left on a 1,000 m strip for touching down past its start
+    expect(-sim.position.z).toBeLessThan(800)
+  }
+})
+
 test('an airliner stops by itself after touchdown: spoilers up, brakes on', () => {
   const sim = parked(A320)
   sim.velocity.set(0, 0, -70)

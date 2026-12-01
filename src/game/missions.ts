@@ -114,6 +114,8 @@ export type Failure = {
   failed: (context: MissionContext) => boolean
   grace?: number
   warning?: (context: MissionContext) => string
+  /** The hardest touchdown allowed in m/s, on failures that judge the landing. */
+  touchdownLimit?: number
 }
 
 /** One step. Text marks keys in square brackets, such as [W]. */
@@ -320,9 +322,10 @@ const line = (from: Airport, to: Airport, count: number): [number, number][] =>
   })
 
 /** Feet per minute, rounded to the nearest 10, from m/s. */
-const fpm = (rate: number) => Math.round(rate / FPM / 10) * 10
+export const fpm = (rate: number) => Math.round(rate / FPM / 10) * 10
 
-const tooHard = (limit: number) => ({
+const tooHard = (limit: number): Failure => ({
+  touchdownLimit: limit,
   reason: (context: MissionContext) =>
     `The touchdown was too hard at ${fpm(context.touchdown?.rate ?? 0)} ft/min. Keep it under ${fpm(limit)} ft/min: hold [Shift] and [↓] to raise the nose gently in the last few feet.`,
   failed: (context: MissionContext) => (context.touchdown?.rate ?? 0) > limit
@@ -334,7 +337,8 @@ const offRunway = {
 }
 
 /** A touchdown on a pad or field harder than `limit` m/s fails a helicopter mission. */
-const hardHover = (limit: number, hint: string) => ({
+const hardHover = (limit: number, hint: string): Failure => ({
+  touchdownLimit: limit,
   reason: (context: MissionContext) =>
     `The touchdown was too hard at ${fpm(context.touchdown?.rate ?? 0)} ft/min. Keep it under ${fpm(limit)} ft/min: ${hint}`,
   failed: (context: MissionContext) => (context.touchdown?.rate ?? 0) > limit
@@ -2284,6 +2288,9 @@ for (const mission of MISSIONS) {
 /** Pass or fail. A pass that ended with a landing notes the touchdown sink rate in ft/min. */
 export type MissionResult = { passed: true; touchdown?: number } | { passed: false; reason: string }
 
+// Metres above the ground where a stall warning counts against a clean flight
+const CLEAN_STALL_HEIGHT = 30
+
 /** Steps a mission's objectives in order, counts its gates, and decides pass or fail. */
 export class MissionRunner {
   mission: Mission | null = null
@@ -2293,6 +2300,8 @@ export class MissionRunner {
   gates = 0
   /** What to fix before a failure with a grace period runs out, and the seconds left. */
   warning: { text: string; left: number } | null = null
+  /** No mission warning and no stall warning in the air so far, for a star. */
+  clean = true
   /** Rescue missions: survivors aboard, and the share of the next one's winching done. */
   aboard = 0
   hoist = 0
@@ -2321,6 +2330,7 @@ export class MissionRunner {
     this.held = 0
     this.strain = mission.failures?.map(() => 0) ?? []
     this.warning = null
+    this.clean = true
     this.touchdown = null
     this.wasOnGround = sim.onGround || sim.altitudeAgl < 3
     this.lastSink = 0
@@ -2393,6 +2403,8 @@ export class MissionRunner {
     }
     this.wasOnGround = sim.onGround
     if (!sim.onGround) this.lastSink = Math.max(0, -sim.verticalSpeed)
+    // The stall horn often sounds in the flare, which is no fault
+    if (sim.stallWarning && sim.altitudeAgl > CLEAN_STALL_HEIGHT) this.clean = false
     const gate = mission.gates?.[this.gates]
     if (gate?.slot) this.crossSlot(sim, gate, gate.slot)
     else if (gate) {
@@ -2437,6 +2449,7 @@ export class MissionRunner {
       }
       if (failing && failure.warning && !this.warning) {
         this.warning = { text: failure.warning(full), left: grace - this.strain[i] }
+        this.clean = false
       }
     }
     if (mission.timeLimit && this.time > mission.timeLimit) {
@@ -2451,27 +2464,5 @@ export class MissionRunner {
       if (this.step >= mission.objectives.length) return this.pass()
     }
     return null
-  }
-}
-
-const STORAGE_KEY = 'island-flyer-missions-passed'
-
-/** Ids of the missions passed in this browser. Storage can be blocked, so failures read as none. */
-export function passedMissions(): Set<string> {
-  try {
-    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
-    return new Set(Array.isArray(stored) ? stored.filter(id => typeof id === 'string') : [])
-  } catch {
-    return new Set()
-  }
-}
-
-export function rememberPassed(id: string) {
-  try {
-    const passed = passedMissions()
-    passed.add(id)
-    localStorage.setItem(STORAGE_KEY, JSON.stringify([...passed]))
-  } catch {
-    // Without storage the result simply is not remembered
   }
 }
