@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { SPACE_SCENARIOS } from '../space/flight'
 import {
   currentTitle,
   earned,
@@ -16,9 +17,10 @@ const rank = (id: string) => RANKS.find(candidate => candidate.id === id) ?? RAN
 const passAll = (ids: string[], stars: Stars = {}) =>
   Object.fromEntries([...Object.entries(stars), ...ids.map(id => [id, 1])]) as Stars
 
-test('the career flies every mission once, and each rank follows one that exists', () => {
+test('the career flies every mission and spaceflight once, and each rank follows one that exists', () => {
   const flights = RANKS.flatMap(candidate => candidate.flights).sort()
-  expect(flights).toEqual(MISSIONS.map(mission => mission.id).sort())
+  const all = [...MISSIONS, ...SPACE_SCENARIOS].map(flight => flight.id).sort()
+  expect(flights).toEqual(all)
   for (const candidate of RANKS) {
     if (candidate.after) expect(RANKS.map(other => other.id)).toContain(candidate.after)
   }
@@ -34,7 +36,7 @@ test('lessons open together, the checkride after them, and the checkride opens t
 
   const lessons = passAll([first, second, third])
   expect(flightOpen(privatePilot, checkride, lessons)).toBe(true)
-  expect(nextFlight(third, lessons)?.id).toBe(checkride)
+  expect(nextFlight(third, lessons)).toBe(checkride)
 
   const licensed = passAll([checkride], lessons)
   expect(earned(privatePilot, licensed)).toBe(true)

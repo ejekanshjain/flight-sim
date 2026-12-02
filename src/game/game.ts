@@ -2,6 +2,9 @@ import { useSyncExternalStore } from 'react'
 import { Vector3 } from 'three'
 import { type AircraftSpec, DEFAULT_AIRCRAFT, engineArms, HANGAR, KNOT } from '../sim/aircraft'
 import { type CrashReason, FlightSim } from '../sim/flight-sim'
+import { type Debris, SpaceFlight, type SpaceResult, type SpaceScenario } from '../space/flight'
+import { airDensity, planetToMap } from '../space/site'
+import { LAYOUT, type Stack } from '../space/vehicles'
 import { APPROACHES, onCentreline, pathAltitude } from '../world/approaches'
 import { CHARGE_MARKS, TOWER_FOOT } from '../world/demolition'
 import {
@@ -76,6 +79,16 @@ export type Arrival = {
 
 export type GameState = {
   status: Status
+  /** Flying an aircraft over the islands, or Crew Dragon in orbit. */
+  mode: 'air' | 'space'
+  /** The docking flight in orbit and how it ended, while the mode is space. */
+  spaceScenario: SpaceScenario | null
+  spaceResult: SpaceResult | null
+  /** What the scene draws of the spaceflight: the map or the planet, and the stack and pieces. */
+  spaceView: 'low' | 'space'
+  spaceStack: Stack
+  spaceLegs: boolean
+  spaceDebris: Debris[]
   camera: CameraMode
   /** Looking down from the bomb bay with the aiming cross. Tab switches it on and off. */
   bombsight: boolean
@@ -186,12 +199,19 @@ function engineSpots(spec: AircraftSpec) {
   return spots
 }
 
+const mapSpot = new Vector3()
+const mapBack = new Vector3()
+const mapEast = new Vector3()
+const spaceBack = new Vector3()
+
 /** Owns the simulation, the pilot's controls, and the menu state. */
 class Game {
   readonly sim = new FlightSim(ISLAND_GROUND, DEFAULT_AIRCRAFT)
   readonly pilot = new Pilot()
   readonly nav = new Navigator()
   readonly missions = new MissionRunner()
+  /** Crew Dragon and the station, for docking flights in orbit. */
+  readonly space = new SpaceFlight()
   /** Ground proximity warnings, spoken unless the sound is off. */
   readonly gpws = new Gpws((phrase, urgent) => {
     if (!this.state.muted && this.state.status === 'flying') this.sound.say(phrase, urgent)
@@ -232,6 +252,13 @@ class Game {
   // Settings come back as the player left them
   private state: GameState = {
     status: 'menu',
+    mode: 'air',
+    spaceScenario: null,
+    spaceResult: null,
+    spaceView: 'space',
+    spaceStack: 'dragon',
+    spaceLegs: false,
+    spaceDebris: [],
     bombsight: false,
     photo: false,
     photoHint: true,
@@ -412,6 +439,130 @@ class Game {
     if (this.state.mission) this.startMission(this.state.mission, this.state.career)
   }
 
+  /** Starts a docking flight in orbit, leaving the islands and any mission behind. */
+  startSpace = (scenario: SpaceScenario) => {
+    this.leaveMission()
+    this.pilot.releaseAll()
+    this.effects.clear()
+    this.sound.start()
+    this.space.start(scenario)
+    this.look.reset()
+    this.setState({
+      spaceView: this.space.view,
+      spaceStack: this.space.stack,
+      spaceLegs: this.space.legs,
+      spaceDebris: [],
+      mode: 'space',
+      spaceScenario: scenario,
+      spaceResult: null,
+      status: 'flying',
+      photo: false,
+      bombsight: false
+    })
+  }
+
+  /** Flies the docking flight again from the start. */
+  retrySpace = () => {
+    const { spaceScenario } = this.state
+    if (spaceScenario) this.startSpace(spaceScenario)
+  }
+
+  /** Comes back from orbit to the main menu over the islands. */
+  leaveSpace = () => {
+    if (this.state.mode !== 'space') return
+    this.space.releaseAll()
+    this.effects.clear()
+    // The view circled round Dragon starts afresh behind the aircraft
+    this.look.reset()
+    this.setState({ mode: 'air', spaceScenario: null, spaceResult: null })
+    this.openMenu()
+  }
+
+  /** Tells the scene when the view, the stack, the legs, or the dropped pieces change. */
+  private syncSpace() {
+    const { view, stack, legs, debris } = this.space
+    const s = this.state
+    if (
+      view !== s.spaceView ||
+      stack !== s.spaceStack ||
+      legs !== s.spaceLegs ||
+      debris.length !== s.spaceDebris.length
+    ) {
+      this.setState({
+        spaceView: view,
+        spaceStack: stack,
+        spaceLegs: legs,
+        spaceDebris: [...debris]
+      })
+    }
+  }
+
+  /** Exhaust over the islands, and the clunks, splashes, and blasts of the flight's events. */
+  private spaceEffects(dt: number) {
+    const { space } = this
+    const low = space.view === 'low'
+    if (low && space.firing.thrust > 0) {
+      // The engines at the base of the stack, blowing out behind
+      const nozzle = spot
+        .set(0, 0, LAYOUT.base[space.stack])
+        .applyQuaternion(space.quaternion)
+        .add(space.position)
+      const back = spaceBack.set(0, 0, 1).applyQuaternion(space.quaternion)
+      planetToMap(nozzle, mapSpot)
+      const up = nozzle.normalize()
+      // Into the map's axes: x east, y up, z south
+      const angle = Math.atan2(-space.position.z, space.position.x)
+      const east = mapEast.set(-Math.sin(angle), 0, -Math.cos(angle))
+      const out = mapBack.set(back.dot(east), back.dot(up), -back.y)
+      const power = space.firing.thrust / 1_800_000
+      this.effects.rocketExhaust(mapSpot, out, dt, Math.min(1, 0.4 + power), mapSpot.y)
+    }
+    for (const event of space.events) {
+      if (event.kind === 'stage') this.sound.clunk(0.8)
+      else if (event.kind === 'latch') this.sound.clunk(1)
+      else if (event.kind === 'bump') this.sound.clunk(0.6)
+      else if (event.kind === 'chute' || event.kind === 'legs') this.sound.clunk(0.4)
+      else if (event.kind === 'ignite') this.sound.clunk(0.5)
+      else if (event.kind === 'splash' || event.kind === 'crash' || event.kind === 'touchdown') {
+        planetToMap(event.position, mapSpot)
+        if (low && event.kind === 'splash') this.effects.splash(mapSpot, event.power * 3)
+        if (low && event.kind === 'crash')
+          this.effects.explode(mapSpot, mapBack.set(0, 0, 0), 2, true)
+        if (event.kind !== 'touchdown') this.sound.crash(event.power, event.kind === 'splash')
+        else this.sound.clunk(1)
+      }
+    }
+    space.events.length = 0
+  }
+
+  /** The rocket's roar, the thrusters' hiss, and the rush of air, as loud as the air allows. */
+  private spaceSound(audible: boolean) {
+    const { space } = this
+    const air = Math.min(1, airDensity(space.altitude) / 1.225)
+    const thrusters =
+      space.firing.push.length() + space.firing.turn.length() + (space.firing.burn ? 1 : 0)
+    this.sound.updateSpace(
+      {
+        roar: Math.min(1, space.firing.thrust / 1_000_000),
+        air,
+        hiss: thrusters,
+        rush: Math.min(1, space.pressure / 30_000)
+      },
+      audible
+    )
+  }
+
+  /** Ends the docking flight, and keeps the best stars for a docking. */
+  private finishSpace(result: SpaceResult) {
+    this.space.releaseAll()
+    const scenario = this.state.spaceScenario
+    const stars =
+      result.success && scenario
+        ? recordStars(this.state.stars, scenario.id, result.stars)
+        : this.state.stars
+    this.setState({ status: 'finished', spaceResult: result, stars })
+  }
+
   /** Ends any mission and puts the free flight settings back. */
   leaveMission = () => {
     if (!this.state.mission) return
@@ -498,6 +649,7 @@ class Game {
     // Photo mode already holds the flight still, so leaving the window keeps the shot
     if (this.state.status !== 'flying' || this.state.photo) return
     this.pilot.releaseAll()
+    this.space.releaseAll()
     this.setState({ status: 'paused' })
   }
 
@@ -620,7 +772,13 @@ class Game {
       this.sceneryTime += dt
       this.traffic.update(this.sceneryTime)
     }
-    if (status === 'flying') {
+    const inSpace = this.state.mode === 'space'
+    if (status === 'flying' && inSpace) {
+      const result = this.space.update(dt)
+      this.spaceEffects(dt)
+      this.syncSpace()
+      if (result) this.finishSpace(result)
+    } else if (status === 'flying') {
       this.nav.update(this.sim)
       this.pilot.update(dt, this.sim, this.nav)
       const steps = Math.ceil(dt / MAX_STEP)
@@ -666,12 +824,13 @@ class Game {
       }
     }
     if (status === 'flying' || status === 'crashed') this.effects.update(dt, this.wind)
-    const audible = !this.state.muted && (status === 'flying' || status === 'crashed')
+    const audible = !this.state.muted && !inSpace && (status === 'flying' || status === 'crashed')
     if (status !== 'paused') {
       const strike = this.storm.lightning.update(dt, this.state.weather === 'storm', this.focus)
       if (strike !== null && audible) this.sound.thunder(strike)
     }
-    this.sound.update(this.sim, audible ? status : 'silent')
+    if (inSpace) this.spaceSound(!this.state.muted && status === 'flying')
+    else this.sound.update(this.sim, audible ? status : 'silent')
     for (const listener of this.frameListeners) listener()
   }
 
@@ -690,6 +849,7 @@ class Game {
       else if (code === 'KeyH') this.setState({ photoHint: !this.state.photoHint })
       return code === 'Tab' || code === 'Space'
     }
+    if (this.state.mode === 'space') return this.pressSpaceKey(code, repeat, widget)
     if (code === 'Backquote' && status === 'flying' && !repeat) {
       this.togglePhoto()
       return false
@@ -745,8 +905,28 @@ class Game {
     return false
   }
 
+  /** Keys in orbit: pause, retry from the menus, and Dragon's thrusters and views. */
+  private pressSpaceKey(code: string, repeat: boolean, widget: boolean) {
+    const { status } = this.state
+    if (code === 'Escape') {
+      if (status === 'flying') this.pause()
+      else if (status === 'paused') this.resume()
+      return false
+    }
+    if (code === 'Enter' && !widget && status !== 'flying') {
+      if (status === 'paused') this.resume()
+      else this.retrySpace()
+      return false
+    }
+    if (status !== 'flying' || repeat) return status === 'flying'
+    this.space.press(code)
+    // Arrows and Space would scroll the page, and Shift with them selects text
+    return code.startsWith('Arrow') || code === 'Space'
+  }
+
   /** Lets go of a key, or of a touch or controller button standing in for one. */
   releaseKey(code: string) {
+    this.space.release(code)
     if (code === 'Enter') this.rippleHeld = false
     this.pilot.release(code)
   }

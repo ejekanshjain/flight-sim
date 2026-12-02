@@ -20,6 +20,8 @@ import { RescueBoat } from './Rescue'
 import { ApproachPath, RunwayLights } from './RunwayLights'
 import { Balloons, Birds, Boats, Cities, Lighthouse, Roads, Villages } from './Scenery'
 import { Storm } from './Storm'
+import { LaunchComplex, SpaceShips } from './space/LaunchSite'
+import { SpaceScene } from './space/SpaceScene'
 import { TrafficAircraft } from './Traffic'
 import { CloudDeck, Environment, Rain } from './Weather'
 import { Clouds, Lights, Sea, Sky, Terrain, Trees } from './World'
@@ -76,6 +78,10 @@ export function Scene() {
   // Sharp draws every pixel of a high-density screen
   const sharp = useGame(state => state.graphics.sharp)
   const glow = useGame(state => state.graphics.glow)
+  // The islands stay built while in orbit, hidden, so coming back is instant
+  const space = useGame(state => state.mode === 'space')
+  // Low over the islands a spaceflight is drawn on the map
+  const map = useGame(state => state.mode === 'air' || state.spaceView === 'low')
   return (
     <Canvas
       shadows={shadows}
@@ -89,44 +95,53 @@ export function Scene() {
       onCreated={({ gl }) => game.setSoftwareGraphics(drawsInSoftware(gl))}
     >
       <FrameLoop />
-      <color attach="background" args={[HORIZON_COLOR]} />
-      <fogExp2 attach="fog" args={[HORIZON_COLOR, FOG_DENSITY]} />
       <Simulation />
+      {space && <SpaceScene />}
+      {map && (
+        <>
+          <color attach="background" args={[HORIZON_COLOR]} />
+          <fogExp2 attach="fog" args={[HORIZON_COLOR, FOG_DENSITY]} />
+        </>
+      )}
       <Environment />
       <CameraRig />
       <PhotoCamera />
-      <Sky />
-      <Lights />
-      <Terrain />
-      <Sea />
-      <Airports />
-      <RunwayLights />
-      <TownLights />
-      <AircraftLights />
-      <LandingLight />
-      <ApproachPath />
-      <MissionGates />
-      <RescueBoat />
-      <DemolitionSite />
-      <Bombing />
-      <AirCombat />
-      <Trees />
-      <Villages />
-      <Cities />
-      <CityStreets />
-      <Helipads />
-      <Roads />
-      <Lighthouse />
-      <Boats />
-      <Balloons />
-      <Birds />
-      <Clouds />
-      <CloudDeck />
-      <Rain />
-      <Storm />
-      <TrafficAircraft />
-      <Aircraft />
-      <Effects />
+      <group visible={map}>
+        <Sky />
+        <LaunchComplex />
+        <SpaceShips />
+        <Lights />
+        <Terrain />
+        <Sea />
+        <Airports />
+        <RunwayLights />
+        <TownLights />
+        <AircraftLights />
+        <LandingLight />
+        <ApproachPath />
+        <MissionGates />
+        <RescueBoat />
+        <DemolitionSite />
+        <Bombing />
+        <AirCombat />
+        <Trees />
+        <Villages />
+        <Cities />
+        <CityStreets />
+        <Helipads />
+        <Roads />
+        <Lighthouse />
+        <Boats />
+        <Balloons />
+        <Birds />
+        <Clouds />
+        <CloudDeck />
+        <Rain />
+        <Storm />
+        <TrafficAircraft />
+        <Aircraft />
+        <Effects />
+      </group>
       {glow && <Glow />}
     </Canvas>
   )

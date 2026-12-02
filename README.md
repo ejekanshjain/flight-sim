@@ -1,4 +1,4 @@
-# Island Flyer
+# Flight Simulator
 
 A flight simulator that runs in your browser. Fly twelve real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, over nine islands with twelve airports.
 
@@ -13,7 +13,8 @@ A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.ap
 - **Fly free:** pick an aircraft and an airport, then start cold at the stand, lined up on the runway, or already in the air. Add a destination for a flight plan the autopilot can follow.
 - **Refuel anywhere:** every airport has fuel trucks by its stands. Stop beside one with the parking brake set, and the tanks fill in about 20 seconds.
 - **Fly over living cities:** five cities with their own look, skyscraper downtowns, traffic in the streets, and red beacons on the tall towers at night.
-- **Build a career:** climb from Student Pilot through ten ranks, with a checkride for each, and a logbook of your flight time and landings.
+- **Build a career:** climb from Student Pilot through twelve ranks to Spacecraft Commander, with a checkride for each, and a logbook of your flight time and landings.
+- **Go to space:** launch Falcon 9 by hand, chase the space station down and dock Crew Dragon, then splash down near the islands, or land the booster on a barge.
 - **Take on missions:** 38 missions in eight groups, from step-by-step tutorials to dogfights, sea rescues, and a tower demolition.
 - **Set the conditions:** calm, light, or strong wind. Clear, cloudy, rain, fog, or storm weather. Morning, noon, evening, or night.
 - **Look around:** drag the mouse to circle the aircraft or turn your head in the cockpit, and lock the view on the runway for the turn onto final.
@@ -61,7 +62,7 @@ Your best stars are kept in the browser.
 
 ## Career
 
-The Career tab arranges the same 38 missions into ranks. A rank's flights open together, in any order. Its last flight is the checkride, which opens once the others are passed. Passing it earns the rank.
+The Career tab arranges the same 38 missions and the 7 spaceflights into ranks. A rank's flights open together, in any order. Its last flight is the checkride, which opens once the others are passed. Passing it earns the rank.
 
 | Track      | Ranks                            | Aircraft                |
 | ---------- | -------------------------------- | ----------------------- |
@@ -71,8 +72,61 @@ The Career tab arranges the same 38 missions into ranks. A rank's flights open t
 | Bomber     | Bomber Pilot                     | B-2                     |
 | Helicopter | Rescue Pilot                     | Black Hawk              |
 | Test Pilot | Test Pilot                       | Concorde, Space Shuttle |
+| Astronaut  | Astronaut, Spacecraft Commander  | Falcon 9, Crew Dragon   |
 
-Commercial Pilot opens the Airline, Fighter, Bomber, and Helicopter tracks. Fighter Pilot opens Test Pilot. Missions passed anywhere count toward the career, and every aircraft stays open in Free Flight.
+Commercial Pilot opens the Airline, Fighter, Bomber, and Helicopter tracks. Fighter Pilot opens Test Pilot, and Test Pilot opens the Astronaut track, flown in the Space tab's flights. Missions passed anywhere count toward the career, and every aircraft stays open in Free Flight.
+
+## Space
+
+The Space tab goes from the launch pad to the space station and home again. The planet is scaled down for play: 800 km in radius instead of Earth's 6,371, with the same gravity at the surface and the same air. The islands sit on its equator. The station circles 150 km up at about 2.6 km/s, once every 39 minutes.
+
+| Flight            | What you do                                                                              |
+| ----------------- | ---------------------------------------------------------------------------------------- |
+| Launch to Orbit   | Fly Falcon 9 by hand from Launch Complex 1 to an orbit with its low point above 100 km   |
+| Full Mission      | Launch, chase the station down, and dock: the whole flight in one                        |
+| Chase the Station | Start in a low orbit 25° behind the station, and follow the planner's burns up to it     |
+| Station Approach  | Close in from 200 m out, off line and turned away, and dock                              |
+| Final Approach    | Line up from 25 m and dock                                                               |
+| Return Home       | Drop the trunk, burn retrograde, ride out re-entry, and splash down by the recovery ship |
+| Booster Landing   | Bring a falling first stage down on the landing barge with one engine that cannot hover  |
+
+### Launch
+
+Falcon 9 carries real dry masses and Crew Dragon, but only as much propellant as the smaller planet needs. It lifts off at 1.5 times its weight. The first stage burns about 110 s; the second stage, lit after separation, burns in two parts: along its path until the high point of the orbit reaches 125 km, then again at that high point to raise the low point above 100 km.
+
+A pitch guide on the display and in the view shows the angle to fly. Push the rocket through the thickest air too hard, over 45 kPa, or turn it across the airflow there, and it breaks up. The dropped stages fall on their own.
+
+### The Chase and Docking
+
+After Dragon separates, the planner works out each burn: round the orbit out, wait for the window, transfer up to the station's height, and match its orbit, arriving 1 km ahead. Point along the burn with 1, speed time up with the period key, and hold B to burn until the figure reaches zero. A close-in cue then brings Dragon to 200 m out on the port's line.
+
+Near the station, Dragon's motion follows real orbital mechanics, so the orbit bends your path: drift up and you climb and fall behind; drift down and you pull ahead. The port captures Dragon at under 0.3 m/s, within 0.3 m of centre, and within 5° of straight. Faster or further off and the rings bounce apart. Over 0.6 m/s, or anywhere on the station but the port, ends the flight.
+
+### Coming Home
+
+The trunk must go before re-entry, and the heat shield must lead into the air. The planner times the deorbit burn and predicts the splashdown point as you burn: stop when it reaches the recovery ship. The drogue parachutes open at 5.5 km and the four mains at 2 km, in stages, for a splashdown at about 7 m/s.
+
+The booster falls engines first. Its grid fins steer it while it falls: tilt the nose the way to go. Its single engine lifts more than the booster weighs even at its lowest throttle, so the landing burn must end just as the legs touch: under 6 m/s down and 3 m/s sideways, on the barge.
+
+### Space Controls
+
+| Key           | Does                                                                  | Controller                     |
+| ------------- | --------------------------------------------------------------------- | ------------------------------ |
+| W, S          | Throttle up, down; Dragon forward, back                               | R2, L2 (RT, LT)                |
+| Z, X          | Full throttle, cut the engine                                         |                                |
+| A, D, R, F    | Dragon slides left, right, up, down                                   | Left stick                     |
+| ↑, ↓, ←, →    | Nose down, up, left, right                                            | Right stick                    |
+| Q, E          | Roll left, right                                                      | L1, R1 (LB, RB)                |
+| B             | Dragon's burn along the nose                                          | □ (X)                          |
+| Space         | Next stage, drop the trunk, or open the parachutes                    | Create (View)                  |
+| 1, 2, 3, 4    | Point along the planned burn, prograde, retrograde, or at the station | D-pad ↑, touchpad, D-pad ↓, R3 |
+| T             | Rotation hold on or off                                               | ✕ (A)                          |
+| G             | Booster legs down or up                                               | L3                             |
+| Comma, period | Slow down or speed up time, up to 256 times                           | D-pad ←, →                     |
+| Shift         | Fine control while held                                               | ○ (B) held                     |
+| C             | Chase, docking, or ground camera                                      | △ (Y)                          |
+
+On a touch screen the right stick turns the vehicle. The left stick slides Dragon, or works a rocket's throttle and roll, with buttons for the rest. A docking earns up to 3 stars, and so does each other flight, for doing it well.
 
 ## Flight Model
 
@@ -156,7 +210,7 @@ Vite prints a local address. Open it in your browser.
 Other scripts:
 
 ```sh
-bun run test       # flight model and mission tests
+bun run test       # flight model, mission, and orbit tests
 bun run typecheck  # TypeScript check
 bun run check      # Biome lint and format
 bun run build      # production build into dist/
@@ -169,12 +223,13 @@ bun run build      # production build into dist/
 - **Vite** for development and builds, and **Tailwind CSS** for styling.
 - **Bun** for packages and tests, and **Biome** for linting and formatting.
 
-The source is in five folders:
+The source is in six folders:
 
 | Folder      | Contents                                                      |
 | ----------- | ------------------------------------------------------------- |
 | `src/sim`   | The flight model and every aircraft's data                    |
 | `src/world` | The islands, airports, approaches, scenery, and weather       |
+| `src/space` | The orbit, the space station, and Crew Dragon's flight        |
 | `src/game`  | The pilot's controls, autopilot, missions, sound, and effects |
 | `src/scene` | The 3D world, aircraft models, and camera                     |
 | `src/ui`    | The menu, the instrument panel, the map, and mission cards    |

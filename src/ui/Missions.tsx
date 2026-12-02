@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useRef, useState } from 'react'
 import { bombAdvice, missileAdvice } from '../game/bombs'
-import { bonusFor, nextFlight, RANKS } from '../game/career'
+import { bonusFor, flightById, nextFlight, RANKS } from '../game/career'
 import { type Advice, landingAdvice } from '../game/coach'
 import { combatAdvice } from '../game/combat'
 import {
@@ -232,7 +232,10 @@ export function MissionActions({ mission }: { mission: Mission }) {
   const earnt = useGame(state => state.grade)
   const promotion = useGame(state => state.promotion)
   const passed = status === 'finished' && result?.passed
-  const next = career ? nextFlight(mission.id, stars) : AVAILABLE[AVAILABLE.indexOf(mission) + 1]
+  const nextId = career
+    ? nextFlight(mission.id, stars)
+    : (AVAILABLE[AVAILABLE.indexOf(mission) + 1]?.id ?? null)
+  const next = nextId ? flightById(nextId) : null
   const opened = promotion && RANKS.filter(rank => rank.after === promotion.id)
   return (
     <div className="flex flex-col gap-2">
@@ -277,7 +280,12 @@ export function MissionActions({ mission }: { mission: Mission }) {
         </Button>
       )}
       {passed && next && (
-        <Button primary onClick={() => game.startMission(next, career)}>
+        <Button
+          primary
+          onClick={() =>
+            next.mission ? game.startMission(next.mission, career) : game.startSpace(next.scenario)
+          }
+        >
           Next: {next.title}
         </Button>
       )}

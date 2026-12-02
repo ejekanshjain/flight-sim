@@ -1,17 +1,26 @@
+import { SPACE_SCENARIOS, type SpaceScenario } from '../space/flight'
 import { fpm, MISSIONS, type Mission } from './missions'
 
 /** The licences every pilot earns first, then tracks that open side by side. */
-export type Track = 'Licences' | 'Airline' | 'Fighter' | 'Bomber' | 'Helicopter' | 'Test Pilot'
+export type Track =
+  | 'Licences'
+  | 'Airline'
+  | 'Fighter'
+  | 'Bomber'
+  | 'Helicopter'
+  | 'Test Pilot'
+  | 'Astronaut'
 export const TRACKS: Track[] = [
   'Licences',
   'Airline',
   'Fighter',
   'Bomber',
   'Helicopter',
-  'Test Pilot'
+  'Test Pilot',
+  'Astronaut'
 ]
 
-/** A rank: the missions that earn it, in order. The last is the checkride. */
+/** A rank: the flights that earn it, in order. The last is the checkride. */
 export type Rank = {
   id: string
   /** What the pilot is called once the checkride is passed. */
@@ -98,8 +107,38 @@ export const RANKS: Rank[] = [
     track: 'Test Pilot',
     after: 'fighter',
     flights: ['supersonic', 'shuttle-landing']
+  },
+  {
+    id: 'astronaut',
+    title: 'Astronaut',
+    track: 'Astronaut',
+    after: 'test',
+    flights: ['final-approach', 'station-approach', 'launch', 'return']
+  },
+  {
+    id: 'commander',
+    title: 'Spacecraft Commander',
+    track: 'Astronaut',
+    after: 'astronaut',
+    flights: ['rendezvous', 'booster', 'mission']
   }
 ]
+
+/** A career flight: a mission over the islands, or a spaceflight. */
+export type Flight =
+  | { id: string; title: string; mission: Mission; scenario?: undefined }
+  | { id: string; title: string; scenario: SpaceScenario; mission?: undefined }
+
+/** The mission or spaceflight with this id. */
+export function flightById(id: string): Flight {
+  const mission = MISSIONS.find(candidate => candidate.id === id)
+  if (mission) return { id, title: mission.title, mission }
+  const scenario = SPACE_SCENARIOS.find(candidate => candidate.id === id)
+  if (scenario) return { id, title: scenario.title, scenario }
+  throw new Error(
+    `Career flight ${id} is neither a mission nor a spaceflight, so its rank cannot open`
+  )
+}
 
 export const missionById = (id: string) => {
   const mission = MISSIONS.find(candidate => candidate.id === id)
@@ -133,15 +172,15 @@ export function currentTitle(stars: Stars) {
   return RANKS.filter(rank => earned(rank, stars)).at(-1)?.title ?? 'Student Pilot'
 }
 
-/** The next open career flight after `id`, or null when the career has nothing more open. */
-export function nextFlight(id: string, stars: Stars): Mission | null {
+/** The id of the next open career flight after `id`, or null when nothing more is open. */
+export function nextFlight(id: string, stars: Stars): string | null {
   const order = RANKS.flatMap(rank => rank.flights.map(flight => ({ rank, flight })))
   const index = order.findIndex(entry => entry.flight === id)
   const after = [...order.slice(index + 1), ...order.slice(0, index)]
   const next = after.find(
     entry => !(stars[entry.flight] > 0) && flightOpen(entry.rank, entry.flight, stars)
   )
-  return next ? missionById(next.flight) : null
+  return next?.flight ?? null
 }
 
 // A third star for finishing with this share of the time limit to spare

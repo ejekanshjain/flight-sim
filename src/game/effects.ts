@@ -538,6 +538,52 @@ export class Effects {
   }
 
   /** A missile's rocket flame and the white smoke trail it leaves hanging in the air. */
+  /**
+   * A rocket's exhaust at `at`, blowing out along `back` at `power` of full thrust: a trail
+   * of white vapour, and steam billowing out across the ground while within 150 m of it.
+   */
+  rocketExhaust(at: Vector3, back: Vector3, dt: number, power: number, height: number) {
+    for (let n = Math.round(random(0.6, 1.4) * 45 * power * dt); n > 0; n--) {
+      this.add({
+        x: at.x + random(-1.5, 1.5),
+        y: at.y + random(-1.5, 1.5),
+        z: at.z + random(-1.5, 1.5),
+        vx: back.x * 25 + random(-3, 3),
+        vy: back.y * 25 + random(-3, 3),
+        vz: back.z * 25 + random(-3, 3),
+        life: random(7, 12),
+        size: random(3, 5),
+        growTo: random(20, 32),
+        color: VAPOUR,
+        fadeTo: TYRE_SMOKE,
+        opacity: 0.45,
+        drag: 0.7
+      })
+    }
+    if (height > 150) return
+    const strength = power * (1 - height / 150)
+    for (let n = Math.round(random(0.5, 1.5) * 60 * strength * dt); n > 0; n--) {
+      const angle = random(0, Math.PI * 2)
+      const speed = random(10, 35)
+      this.add({
+        x: at.x + random(-3, 3),
+        y: at.y - height + random(1, 4),
+        z: at.z + random(-3, 3),
+        vx: Math.cos(angle) * speed,
+        vy: random(1, 6),
+        vz: Math.sin(angle) * speed,
+        life: random(9, 15),
+        size: random(6, 10),
+        growTo: random(35, 55),
+        color: WHITE,
+        fadeTo: VAPOUR,
+        opacity: 0.6,
+        drag: 0.45,
+        gravity: -0.4
+      })
+    }
+  }
+
   missileTrail(at: Vector3, dt: number) {
     this.add({
       x: at.x,

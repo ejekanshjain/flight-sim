@@ -2,8 +2,8 @@ import { useState } from 'react'
 import {
   currentTitle,
   earned,
+  flightById,
   flightOpen,
-  missionById,
   nextFlight,
   RANKS,
   type Rank,
@@ -12,20 +12,28 @@ import {
   TRACKS
 } from '../game/career'
 import { game, useGame } from '../game/game'
-import type { Mission } from '../game/missions'
 import { HANGAR } from '../sim/aircraft'
 import { Briefing, StarRow } from './Missions'
+import { SpaceBriefing } from './SpaceMenu'
 
 const FOCUS =
   'outline-none focus-visible:ring-2 focus-visible:ring-amber focus-visible:ring-offset-2 focus-visible:ring-offset-paper'
 
 const TOTAL_STARS = RANKS.reduce((sum, rank) => sum + rank.flights.length * 3, 0)
 
-/** The aircraft a rank's flights use, by short name, in the order they first appear. */
-const aircraftOf = (rank: Rank) =>
-  [...new Set(rank.flights.map(id => missionById(id).aircraft))]
-    .map(id => HANGAR.find(spec => spec.id === id)?.label ?? id)
-    .join(', ')
+/** What a flight is flown in, by short name. */
+function craftOf(id: string) {
+  const flight = flightById(id)
+  if (flight.mission) {
+    const aircraft = flight.mission.aircraft
+    return HANGAR.find(spec => spec.id === aircraft)?.label ?? aircraft
+  }
+  const kind = flight.scenario.kind
+  return kind === 'launch' || kind === 'mission' || kind === 'booster' ? 'Falcon 9' : 'Crew Dragon'
+}
+
+/** The aircraft and spacecraft a rank's flights use, in the order they first appear. */
+const aircraftOf = (rank: Rank) => [...new Set(rank.flights.map(craftOf))].join(', ')
 
 /** Why a career flight cannot be flown yet, or undefined when it can. */
 function lockReason(rank: Rank, id: string, stars: Stars) {
@@ -38,13 +46,16 @@ function lockReason(rank: Rank, id: string, stars: Stars) {
 /** The pilot's title and logbook, the ranks by track, and the chosen flight's briefing. */
 export function CareerPanel() {
   const stars = useGame(state => state.stars)
-  const [chosen, setChosen] = useState<{ rank: Rank; mission: Mission }>(() => {
+  const [chosen, setChosen] = useState<{ rank: Rank; id: string }>(() => {
     const first = RANKS[0]
-    const mission = nextFlight(first.flights.at(-1) ?? '', stars) ?? missionById(first.flights[0])
-    const rank = RANKS.find(candidate => candidate.flights.includes(mission.id)) ?? first
-    return { rank, mission }
+    const id = nextFlight(first.flights.at(-1) ?? '', stars) ?? first.flights[0]
+    const rank = RANKS.find(candidate => candidate.flights.includes(id)) ?? first
+    return { rank, id }
   })
-  const total = Object.values(stars).reduce((sum, count) => sum + count, 0)
+  const flight = flightById(chosen.id)
+  const locked = lockReason(chosen.rank, chosen.id, stars)
+  // Only the career's own flights: docking stars are kept alongside but not counted
+  const total = RANKS.flatMap(rank => rank.flights).reduce((sum, id) => sum + (stars[id] ?? 0), 0)
   const ranks = RANKS.filter(rank => earned(rank, stars)).length
   const { seconds, landings } = game.logbook
   return (
@@ -77,8 +88,8 @@ export function CareerPanel() {
                 key={rank.id}
                 rank={rank}
                 stars={stars}
-                chosen={chosen.mission.id}
-                onChoose={mission => setChosen({ rank, mission })}
+                chosen={chosen.id}
+                onChoose={id => setChosen({ rank, id })}
               />
             ))}
           </div>
@@ -86,11 +97,11 @@ export function CareerPanel() {
       </div>
       <div>
         <div className="md:sticky md:top-0">
-          <Briefing
-            mission={chosen.mission}
-            career
-            locked={lockReason(chosen.rank, chosen.mission.id, stars)}
-          />
+          {flight.mission ? (
+            <Briefing mission={flight.mission} career locked={locked} />
+          ) : (
+            <SpaceBriefing scenario={flight.scenario} locked={locked} />
+          )}
         </div>
       </div>
     </div>
@@ -102,7 +113,7 @@ function RankCard(props: {
   rank: Rank
   stars: Stars
   chosen: string
-  onChoose: (mission: Mission) => void
+  onChoose: (id: string) => void
 }) {
   const { rank, stars } = props
   const open = rankOpen(rank, stars)
@@ -128,7 +139,7 @@ function RankCard(props: {
       </div>
       <ul className="mt-1.5 flex flex-col gap-1">
         {rank.flights.map((id, index) => {
-          const mission = missionById(id)
+          const flight = flightById(id)
           const checkride = index === rank.flights.length - 1
           const flyable = flightOpen(rank, id, stars)
           return (
@@ -136,10 +147,10 @@ function RankCard(props: {
               <button
                 type="button"
                 aria-pressed={props.chosen === id}
-                onClick={() => props.onChoose(mission)}
+                onClick={() => props.onChoose(id)}
                 className={`${FOCUS} border-ink/30 hover:bg-ink/10 aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-paper flex w-full items-baseline gap-2 rounded-sm border px-3 py-1 text-left`}
               >
-                <span className={`font-bold ${flyable ? '' : 'opacity-50'}`}>{mission.title}</span>
+                <span className={`font-bold ${flyable ? '' : 'opacity-50'}`}>{flight.title}</span>
                 {checkride && (
                   <span className="text-xs font-bold tracking-wider uppercase opacity-65">
                     Checkride

@@ -86,18 +86,21 @@ export function CameraRig() {
   // How far a helicopter's view has turned toward the ground below, from 0 to 1, eased
   const hovering = useRef(0)
 
-  // Shifts the view up so the horizon sits in the middle of the area above the instrument panel
+  const space = useGame(state => state.mode === 'space')
+  // Shifts the view up so the horizon sits in the middle of the area above the instrument
+  // panel. In orbit there is no panel, and the docking camera's cross must be dead ahead.
   useEffect(() => {
+    if (space) return
     const shift = horizonShift(size.height)
     camera.setViewOffset(size.width, size.height, 0, shift, size.width, size.height)
     return () => camera.clearViewOffset()
-  }, [camera, size])
+  }, [camera, size, space])
 
   useLookControls()
 
   useFrame((_, delta) => {
-    // The free camera of photo mode has the view until it closes
-    if (game.getState().photo) return
+    // The free camera of photo mode has the view until it closes, and orbit has its own
+    if (game.getState().photo || game.getState().mode === 'space') return
     const { sim, wreck, effects, bombs, look } = game
     const view = sim.spec.camera
     const circle = orbit.current
@@ -261,7 +264,9 @@ function useLookControls() {
       const { photo, bombsight, status } = game.getState()
       return !photo && !bombsight && status !== 'crashed' && !game.wreck.active
     }
-    const view = (): LookView => game.getState().camera
+    // In orbit the mouse always circles Dragon
+    const view = (): LookView =>
+      game.getState().mode === 'space' ? 'chase' : game.getState().camera
     const pointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || !looking()) return
       drag = { x: event.clientX, y: event.clientY }

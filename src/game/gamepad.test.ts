@@ -20,7 +20,9 @@ function setup() {
     look: new Look(),
     sim,
     menu: null as MenuPad | null,
-    getState: () => ({ status: 'flying', camera: 'chase' as const }),
+    space: { analog: { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 } },
+    mode: 'air' as 'air' | 'space',
+    getState: () => ({ status: 'flying', camera: 'chase' as const, mode: host.mode }),
     pressKey: (code: string, { shift = false } = {}) => {
       used.push(shift ? `Shift ${code}` : code)
       return pilot.press(code, false, sim, undefined, shift)
@@ -173,4 +175,17 @@ test('Create (View on Xbox) with Options (Menu) opens the map, for pads with no 
   hold()
   wait()
   expect(used).toEqual(['KeyM'])
+})
+
+test('in orbit the sticks slide and turn Dragon, and the triggers move it forward and back', () => {
+  const { pilot, used, host, pad, step, hold } = setup()
+  host.mode = 'space'
+  step()
+  // Left stick right and up, right stick pulled back and pushed left
+  pad.axes = [1, -1, -1, 1]
+  hold(7)
+  expect(host.space.analog).toMatchObject({ x: 1, y: 1, pitch: 1, yaw: 1 })
+  expect(pilot.analog).toEqual({ pitch: 0, roll: 0, yaw: 0, lever: 0 })
+  hold(6)
+  expect(used).toEqual(['KeyW', 'KeyS'])
 })

@@ -32,7 +32,8 @@ import { detailTexture } from './textures'
 /** Sets the sky, haze, and light for the time of day, the weather, and the camera height. */
 export function Environment() {
   useFrame(({ scene, camera }) => {
-    const { time, weather } = game.getState()
+    const { time, weather, mode, spaceView } = game.getState()
+    if (mode === 'space' && spaceView === 'space') return
     const { x, y, z } = camera.position
     const storm = weather === 'storm'
     updateEnvironment(

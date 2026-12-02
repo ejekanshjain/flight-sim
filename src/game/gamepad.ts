@@ -1,4 +1,5 @@
 import type { FlightSim } from '../sim/flight-sim'
+import type { SpaceAnalog } from '../space/flight'
 import type { Look, LookView } from './look'
 import type { Pilot } from './pilot'
 
@@ -18,7 +19,9 @@ export type ControllerHost = {
   readonly sim: FlightSim
   /** The menu on screen, or null while flying. It takes every button but Options. */
   readonly menu: MenuPad | null
-  getState(): { status: string; camera: LookView }
+  /** Crew Dragon's sticks, used while the mode is space. */
+  readonly space: { analog: SpaceAnalog }
+  getState(): { status: string; camera: LookView; mode: 'air' | 'space' }
   pressKey(code: string, options?: { shift?: boolean }): boolean
   releaseKey(code: string): void
   toggleEngines(): void
@@ -108,6 +111,30 @@ export const BUTTON_KEYS: Record<number, string> = {
   [TOUCHPAD]: 'KeyM' // Map
 }
 
+/**
+ * The key each button stands in for in orbit. The left stick slides Dragon sideways and up
+ * and down, the right stick turns it, and the triggers move it forward and back.
+ */
+export const SPACE_BUTTON_KEYS: Record<number, string> = {
+  [CROSS]: 'KeyT', // Rotation hold
+  [CIRCLE]: 'ShiftLeft', // Fine control while held
+  2: 'KeyB', // Dragon's burn along the nose
+  3: 'KeyC', // Change camera
+  4: 'KeyQ', // Roll left
+  5: 'KeyE', // Roll right
+  6: 'KeyS', // Back, or throttle down
+  7: 'KeyW', // Forward, or throttle up
+  [CREATE]: 'Space', // Next stage, trunk, or parachutes
+  [OPTIONS]: 'Escape', // Pause and resume
+  [ENGINES_BUTTON]: 'KeyG', // Landing legs
+  11: 'Digit4', // Point at the station
+  [DPAD.up]: 'Digit1', // Point along the planned burn
+  [DPAD.down]: 'Digit3', // Point retrograde
+  [DPAD.left]: 'Comma', // Slow time down
+  [DPAD.right]: 'Period', // Speed time up
+  [TOUCHPAD]: 'Digit2' // Point prograde
+}
+
 /** The key each button stands in for while Create (View on Xbox) is held. */
 export const CREATE_KEYS: Record<number, string> = {
   [CROSS]: 'KeyR', // Reverse thrust
@@ -193,10 +220,20 @@ export class Controller {
       })
     }
     const [leftX = 0, leftY = 0, rightX = 0, rightY = 0] = pad.axes
-    analog.lever = -shape(leftY)
-    analog.yaw = shape(leftX)
-    analog.roll = shape(rightX)
-    analog.pitch = shape(rightY)
+    if (host.getState().mode === 'space') {
+      Object.assign(analog, { pitch: 0, roll: 0, yaw: 0, lever: 0 })
+      Object.assign(host.space.analog, {
+        x: shape(leftX),
+        y: -shape(leftY),
+        pitch: shape(rightY),
+        yaw: -shape(rightX)
+      })
+    } else {
+      analog.lever = -shape(leftY)
+      analog.yaw = shape(leftX)
+      analog.roll = shape(rightX)
+      analog.pitch = shape(rightY)
+    }
 
     pad.buttons.forEach((button, index) => {
       if (button.pressed === this.down.has(index)) return
@@ -230,6 +267,13 @@ export class Controller {
     if (host.menu && index !== OPTIONS) {
       if (index === CROSS) host.menu.press()
       else if (index === CIRCLE) host.menu.back()
+      return
+    }
+    if (host.getState().mode === 'space') {
+      const code = SPACE_BUTTON_KEYS[index]
+      if (!code) return
+      host.pressKey(code)
+      this.sent.set(index, code)
       return
     }
     if (index === CREATE) {
@@ -292,6 +336,7 @@ export class Controller {
     this.waiting.clear()
     this.createAlone = false
     Object.assign(host.pilot.analog, { pitch: 0, roll: 0, yaw: 0, lever: 0 })
+    Object.assign(host.space.analog, { x: 0, y: 0, pitch: 0, yaw: 0 })
   }
 
   /** Steps the menu highlight with the D-pad or left stick, repeating while held. */

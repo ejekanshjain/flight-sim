@@ -29,7 +29,7 @@ const TRAVEL = 52
  * A thumb stick: drag the knob, and it springs back to the middle when let go. Reports
  * where it points, -1 to 1 across (right is positive) and down (back is positive).
  */
-function Stick(props: { label: string; onMove: (x: number, y: number) => void }) {
+export function Stick(props: { label: string; onMove: (x: number, y: number) => void }) {
   const base = useRef<HTMLDivElement>(null)
   const knob = useRef<HTMLDivElement>(null)
   const finger = useRef<number | null>(null)
@@ -82,7 +82,7 @@ function Stick(props: { label: string; onMove: (x: number, y: number) => void })
  * A button that stands in for a key: held while the finger is down, so brakes and trim
  * work while it stays pressed. `onPress` replaces the key for actions with no single key.
  */
-function TouchButton(props: {
+export function TouchButton(props: {
   code?: string
   onPress?: () => void
   on?: boolean
@@ -188,16 +188,19 @@ const SYSTEM =
 /** Pause, map, panel, and full screen, in a row under the readouts. */
 export function TouchMenu() {
   const instruments = useGame(state => state.instruments)
+  const space = useGame(state => state.mode === 'space')
   const phone = useMedia(PHONE_QUERY)
   return (
     <div className="flex gap-2">
       <button type="button" className={SYSTEM} onClick={game.pause}>
         Pause
       </button>
-      <button type="button" className={SYSTEM} onClick={game.toggleMap}>
-        Map
-      </button>
-      {phone && (
+      {!space && (
+        <button type="button" className={SYSTEM} onClick={game.toggleMap}>
+          Map
+        </button>
+      )}
+      {phone && !space && (
         <button
           type="button"
           data-on={instruments}

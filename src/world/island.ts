@@ -470,6 +470,25 @@ export const RANGE = {
   elevation: Math.round(naturalHeight(31_750, -31_250))
 }
 
+/**
+ * The launch complex on the east coast of the eastern island, on the equator so a rocket
+ * flying due east reaches the station's orbit. Falcon 9 stands on its mount in the middle.
+ */
+export const LAUNCH_SITE = {
+  name: 'Launch Complex 1',
+  x: 40_000,
+  z: 13_000,
+  /** Radius of the level concrete apron, which blends into the land over the next 350 m. */
+  radius: 260,
+  elevation: Math.max(6, Math.round(naturalHeight(40_000, 13_000)))
+}
+
+/** 1 on the level ground of the launch complex, fading to 0 over the 350 m around it. */
+function launchBlend(x: number, z: number) {
+  const distance = Math.hypot(x - LAUNCH_SITE.x, z - LAUNCH_SITE.z)
+  return 1 - smoothstep(LAUNCH_SITE.radius, LAUNCH_SITE.radius + 350, distance)
+}
+
 /** 1 on the level ground of the bombing range, fading to 0 over the 450 m around it. */
 function rangeBlend(x: number, z: number) {
   return 1 - smoothstep(RANGE.radius, RANGE.radius + 450, Math.hypot(x - RANGE.x, z - RANGE.z))
@@ -524,6 +543,7 @@ function buildHeights() {
         height = lerp(height, city.elevation, 1 - smoothstep(0, 350, outside(city, x, z)))
       }
       height = lerp(height, RANGE.elevation, rangeBlend(x, z))
+      height = lerp(height, LAUNCH_SITE.elevation, launchBlend(x, z))
       for (const airport of AIRPORTS) {
         if (Math.hypot(x - airport.x, z - airport.z) > airport.reach + APPROACH_CLEARING) continue
         height = clearApproach(airport, x, z, height)
@@ -972,6 +992,7 @@ export function isClearZone(x: number, z: number) {
   for (const city of CITIES) if (outside(city, x, z) < 60) return true
   if (outside(DEMOLITION_GROUNDS, x, z) < 50) return true
   if (Math.hypot(x - RANGE.x, z - RANGE.z) < RANGE.radius + 200) return true
+  if (Math.hypot(x - LAUNCH_SITE.x, z - LAUNCH_SITE.z) < LAUNCH_SITE.radius + 250) return true
   for (const airport of AIRPORTS) {
     if (Math.hypot(x - airport.x, z - airport.z) > airport.reach + 1200) continue
     if (outside(airport.grounds, x, z) < 80) return true
@@ -995,6 +1016,7 @@ const MOWN: Rgb = [0.44, 0.54, 0.29]
 const SCREE: Rgb = [0.47, 0.44, 0.4]
 const SNOW: Rgb = [0.93, 0.95, 0.98]
 const RANGE_EARTH: Rgb = [0.5, 0.42, 0.31]
+const CONCRETE: Rgb = [0.62, 0.61, 0.58]
 
 function mix(out: Rgb, to: Rgb, t: number) {
   out[0] = lerp(out[0], to[0], t)
@@ -1028,6 +1050,7 @@ export function groundColor(x: number, z: number, out: Rgb) {
   mix(out, MOWN, smoothstep(0.5, 0.9, mown))
   // The range and the demolition site are bare, churned earth
   mix(out, RANGE_EARTH, smoothstep(0.75, 1, rangeBlend(x, z)) * (0.8 + patchy * 0.2))
+  mix(out, CONCRETE, smoothstep(0.85, 1, launchBlend(x, z)))
   mix(
     out,
     RANGE_EARTH,

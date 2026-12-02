@@ -14,6 +14,9 @@ export class Sound {
   private engineGain: GainNode | null = null
   private windGain: GainNode | null = null
   private hornGain: GainNode | null = null
+  private rocketFilter: BiquadFilterNode | null = null
+  private rocketGain: GainNode | null = null
+  private hissGain: GainNode | null = null
 
   /** Lets the sound play once a click or key press allows it, after a start by controller. */
   wake() {
@@ -69,7 +72,32 @@ export class Sound {
     horn.connect(hornGain).connect(master)
     horn.start()
 
+    // The rocket's roar, low and rumbling, and the hiss of Dragon's thrusters
+    const rocket = context.createBufferSource()
+    rocket.buffer = noise
+    rocket.loop = true
+    const rocketFilter = context.createBiquadFilter()
+    rocketFilter.type = 'lowpass'
+    rocketFilter.frequency.value = 400
+    const rocketGain = context.createGain()
+    rocketGain.gain.value = 0
+    rocket.connect(rocketFilter).connect(rocketGain).connect(master)
+    rocket.start()
+    const hiss = context.createBufferSource()
+    hiss.buffer = noise
+    hiss.loop = true
+    const hissFilter = context.createBiquadFilter()
+    hissFilter.type = 'highpass'
+    hissFilter.frequency.value = 2500
+    const hissGain = context.createGain()
+    hissGain.gain.value = 0
+    hiss.connect(hissFilter).connect(hissGain).connect(master)
+    hiss.start(0, 0.7)
+
     Object.assign(this, {
+      rocketFilter,
+      rocketGain,
+      hissGain,
       context,
       master,
       noise,
@@ -126,6 +154,33 @@ export class Sound {
     const roar = jet && turning ? 0.04 + 0.22 * sim.enginePower + (sim.afterburner ? 0.25 : 0) : 0
     windGain?.gain.setTargetAtTime(flying ? air + roar : 0, now, 0.2)
     hornGain?.gain.setTargetAtTime(flying && sim.stallWarning ? 0.09 : 0, now, 0.03)
+    this.rocketGain?.gain.setTargetAtTime(0, now, 0.1)
+    this.hissGain?.gain.setTargetAtTime(0, now, 0.05)
+  }
+
+  /**
+   * Matches the sounds to a spaceflight: `roar` is the main engines' share of full thrust,
+   * `air` how thick the air outside is from 0 to 1, `hiss` the thrusters firing, and `rush`
+   * the air tearing past on the way up or down. In a vacuum the roar comes only through the
+   * structure, low and dull.
+   */
+  updateSpace(sound: { roar: number; air: number; hiss: number; rush: number }, audible: boolean) {
+    const { context, master, engineGain, windGain, hornGain, rocketFilter, rocketGain, hissGain } =
+      this
+    if (!context || !master || !rocketFilter) return
+    const now = context.currentTime
+    master.gain.setTargetAtTime(audible ? 1 : 0, now, 0.08)
+    engineGain?.gain.setTargetAtTime(0, now, 0.1)
+    hornGain?.gain.setTargetAtTime(0, now, 0.03)
+    windGain?.gain.setTargetAtTime(Math.min(0.3, sound.rush * 0.3), now, 0.2)
+    rocketFilter.frequency.setTargetAtTime(140 + 700 * sound.air, now, 0.2)
+    rocketGain?.gain.setTargetAtTime(sound.roar * (0.18 + 0.5 * sound.air), now, 0.1)
+    hissGain?.gain.setTargetAtTime(Math.min(1, sound.hiss) * 0.06, now, 0.04)
+  }
+
+  /** A clunk through the structure: a stage separating or the docking hooks closing. */
+  clunk(power: number) {
+    this.burst('lowpass', 900, 60, 0.5 * power, 0.5)
   }
 
   /**

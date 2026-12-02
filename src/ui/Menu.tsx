@@ -8,6 +8,7 @@ import { CareerPanel } from './Career'
 import { Key, KeyText, usePrompts } from './Keys'
 import { MissionActions, MissionsPanel } from './Missions'
 import { useMenuPad } from './menuPad'
+import { SpaceActions, SpacePanel } from './SpaceMenu'
 import { FullscreenButton, TOUCH_QUERY, useMedia } from './Touch'
 import { FPM_PER_MS, KNOTS_PER_MS } from './telemetry'
 
@@ -536,9 +537,18 @@ function AircraftPicker({ selected }: { selected: AircraftSpec }) {
 }
 
 /** Circle (B on Xbox): resumes a paused flight, or leaves a mission that is over. */
+/** A line under the heading after a spaceflight ends well, by its headline. */
+const SPACE_SUMMARY: Record<string, string> = {
+  Docked: 'The hooks close and Dragon is fast to the station. Welcome aboard.',
+  'In Orbit': 'Falcon 9 has put Dragon in orbit. The station waits above.',
+  Splashdown: 'Dragon bobs on the sea under its parachutes, and the recovery ship turns toward it.',
+  'Booster Landed': 'The first stage stands on the barge, ready to fly again.'
+}
+
 function goBack() {
-  const { status, mission } = game.getState()
+  const { status, mission, mode } = game.getState()
   if (status === 'paused') game.resume()
+  else if (mode === 'space') game.leaveSpace()
   else if (mission) game.leaveMission()
 }
 
@@ -578,7 +588,9 @@ export function Menu() {
   const mission = useGame(state => state.mission)
   const result = useGame(state => state.missionResult)
   const softwareGraphics = useGame(state => state.softwareGraphics)
-  const [mode, setMode] = useState<'free' | 'career' | 'missions'>('free')
+  const [mode, setMode] = useState<'free' | 'career' | 'missions' | 'space'>('free')
+  const space = useGame(state => state.mode === 'space')
+  const spaceResult = useGame(state => state.spaceResult)
   const touch = useMedia(TOUCH_QUERY)
   const pad = usePrompts() !== 'keyboard'
   const root = useRef<HTMLDivElement>(null)
@@ -588,7 +600,7 @@ export function Menu() {
   if (!shown) return null
 
   const heading = {
-    menu: 'Island Flyer',
+    menu: 'Flight Simulator',
     paused: 'Paused',
     crashed: mission ? 'Mission Failed' : 'Flight Ended',
     arrived: 'Flight Complete',
@@ -598,7 +610,7 @@ export function Menu() {
   let summary = CRASH_REASONS[crash ?? 'terrain']
   if (status === 'menu') {
     summary =
-      'Twelve real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, nine islands, and twelve airports. Fly free, build a career, or take on a mission.'
+      'Twelve real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, nine islands, and twelve airports. Fly free, build a career, take on a mission, or dock with the space station.'
   } else if (status === 'paused') {
     summary = 'The aircraft holds its position until you resume.'
   } else if (status === 'finished' && result) {
@@ -611,6 +623,14 @@ export function Menu() {
     // A touchdown under 200 ft/min is a smooth one, over 500 a hard one
     const landing = rate < 200 ? 'a smooth' : rate < 500 ? 'a firm' : 'a hard'
     summary = `Parked at ${arrival.airport.name} after ${minutes} min in the air, with ${landing} touchdown at ${rate} ft/min.`
+  }
+  if (space) {
+    summary = 'The flight holds still until you resume.'
+    if (status === 'finished' && spaceResult) {
+      summary = spaceResult.success
+        ? (SPACE_SUMMARY[spaceResult.headline] ?? '')
+        : spaceResult.reason
+    }
   }
   const choosing = status !== 'paused'
 
@@ -626,7 +646,13 @@ export function Menu() {
         {/* Kneeboard clip */}
         <div className="bg-panel ring-panel-edge absolute -top-3 left-1/2 h-8 w-40 -translate-x-1/2 rounded-sm shadow-md ring-1" />
         <header className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
-          <h1 className="text-4xl leading-none font-bold tracking-tight">{heading}</h1>
+          <h1 className="text-4xl leading-none font-bold tracking-tight">
+            {space && status === 'finished'
+              ? spaceResult?.success
+                ? spaceResult.headline
+                : 'Flight Failed'
+              : heading}
+          </h1>
           <p className="max-w-prose flex-1 text-lg leading-snug">
             <KeyText text={summary} />
           </p>
@@ -646,10 +672,14 @@ export function Menu() {
         {pad && (
           <MenuPadHelp
             lists={mode === 'free' && choosing && !mission}
-            back={status === 'paused' ? 'Resume' : mission ? 'Back to the Menu' : null}
+            back={status === 'paused' ? 'Resume' : mission || space ? 'Back to the Menu' : null}
           />
         )}
-        {mission ? (
+        {space ? (
+          <div className="mt-5 max-w-md">
+            <SpaceActions />
+          </div>
+        ) : mission ? (
           <div className="mt-5 grid gap-8 md:grid-cols-[5fr_6fr]">
             <MissionActions mission={mission} />
             <ReferenceTabs />
@@ -662,7 +692,8 @@ export function Menu() {
                   [
                     ['free', 'Free Flight'],
                     ['career', 'Career'],
-                    ['missions', 'Missions']
+                    ['missions', 'Missions'],
+                    ['space', 'Space']
                   ] as const
                 ).map(([name, label]) => (
                   <button
@@ -678,7 +709,9 @@ export function Menu() {
                 ))}
               </div>
             )}
-            {mode === 'career' && status !== 'paused' ? (
+            {mode === 'space' && status !== 'paused' ? (
+              <SpacePanel />
+            ) : mode === 'career' && status !== 'paused' ? (
               <CareerPanel />
             ) : mode === 'missions' && status !== 'paused' ? (
               <MissionsPanel />

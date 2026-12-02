@@ -23,6 +23,7 @@ import { Key, usePrompts } from './Keys'
 import { MiniMap } from './MiniMap'
 import { BombPanel, CoachCard, MissionCard } from './Missions'
 import { flightModes } from './modes'
+import { SpaceHud } from './SpaceHud'
 import { PHONE_QUERY, TOUCH_QUERY, TouchControls, TouchMenu, useMedia } from './Touch'
 import { FEET_PER_METRE, FPM_PER_MS, KNOTS_PER_MS, setText, useTelemetry } from './telemetry'
 
@@ -1202,6 +1203,12 @@ function GlassScreens({ children }: { children: ReactNode }) {
 
 /** Everything drawn over the 3D view while flying. */
 export function Hud() {
+  const space = useGame(state => state.mode === 'space')
+  return space ? <SpaceHud /> : <FlightHud />
+}
+
+/** Everything on screen while flying an aircraft. */
+function FlightHud() {
   const status = useGame(state => state.status)
   const map = useGame(state => state.map)
   const spec = useGame(state => state.flown)
