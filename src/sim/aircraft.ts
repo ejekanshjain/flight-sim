@@ -42,6 +42,25 @@ export type PistonEngine = {
   criticalAltitude?: number
 }
 
+/**
+ * Turbines driving constant-speed propellers. Thrust follows the shaft power as a piston
+ * engine's does, while the power falls with the air as a turbine's does.
+ */
+export type TurbopropEngine = {
+  type: 'turboprop'
+  /** Shaft power in watts from all engines together at sea level. */
+  shaftPower: number
+  propEfficiency: number
+  /** Thrust stops rising below this airspeed (m/s), which caps static thrust. */
+  staticThrustSpeed: number
+  /** Share of full power at flight idle. */
+  idlePower: number
+}
+
+/** True for engines that turn propellers: piston engines and turboprops. */
+export const isProp = (engine: AircraftSpec['engine']): engine is PistonEngine | TurbopropEngine =>
+  engine.type === 'piston' || engine.type === 'turboprop'
+
 /** Turbine driving a helicopter rotor through a gearbox. A governor holds the rotor speed. */
 export type TurboshaftEngine = {
   type: 'turboshaft'
@@ -90,12 +109,11 @@ export type AirlinerShape = {
   type: 'airliner'
   /** Concorde keeps the airliner proportions for gates and maps, with its own model. */
   variant?: 'concorde'
-  /** Fuselage radius, and how much taller than wide it is (above 1 for a double-decker). */
+  /** Fuselage radius, and how much taller than wide it is. */
   radius: number
   tall: number
   noseZ: number
   tailZ: number
-  decks: 1 | 2
   wing: {
     y: number
     dihedral: number
@@ -106,15 +124,23 @@ export type AirlinerShape = {
     tipZ: number
     rootChord: number
     tipChord: number
-    tip: 'sharklet' | 'split' | 'raked' | 'fence'
+    tip: 'sharklet' | 'split' | 'raked' | 'plain'
+    /** Metres of each wingtip that fold up on the ground, as on the 777X. */
+    fold?: number
   }
   /** Right-hand engines as [distance from centreline, front of the nacelle]. Mirrored on the left. */
   engines: [number, number][]
   engineRadius: number
   engineLength: number
   engineY: number
+  /** Propellers on the front of the nacelles, for turboprops. Without them the engines are fans. */
+  props?: { radius: number; blades: number }
+  /** Axles on each main gear truck, each carrying a pair of wheels. */
+  mainAxles: 1 | 2 | 3
   tailSpan: number
   finHeight: number
+  /** The tailplane sits on top of the fin instead of on the fuselage. */
+  tTail?: boolean
   paint: string
   accent: string
 }
@@ -220,12 +246,15 @@ export type BomberShape = {
 export type AircraftSpec = {
   id: string
   name: string
-  /** Short name for tight spaces, such as A320. */
+  /** Short name for tight spaces, such as A321neo. */
   label: string
   role: string
   description: string
-  /** Headline numbers for the aircraft picker. Speeds in knots, climb in feet per minute. */
-  stats: { power: string; topSpeed: number; stallSpeed: number; climb: number }
+  /**
+   * Headline numbers for the aircraft picker. Top speed is the true airspeed in knots at the
+   * best altitude, and climb is in feet per minute.
+   */
+  stats: { power: string; topSpeed: number; climb: number }
 
   /** Kilograms with a typical landing fuel load, 30% of the tanks. Fuel adds to it or takes away. */
   mass: number
@@ -288,7 +317,7 @@ export type AircraftSpec = {
   cnRudder: number
   cnAileron: number
 
-  engine: PistonEngine | JetEngine | TurboshaftEngine
+  engine: PistonEngine | TurbopropEngine | JetEngine | TurboshaftEngine
   /**
    * Nozzles that swivel with the stick: how far they turn in radians, and their distance in
    * metres behind the centre of gravity. They pitch the nose even when the air is too slow
@@ -361,11 +390,11 @@ export type AircraftSpec = {
   /** Centres of the five parts the aircraft breaks into: fuselage, nose, left wing, right wing, tail. */
   breakup: { rest: Vector3; radius: number }[]
 
-  /** Speeds in knots for the checklists, and in m/s for a start in the air. */
+  /** Speeds in knots for the checklists, and for a start in the air. */
   rotateSpeed: number
   climbSpeed: number
   approachSpeed: number
-  cruiseSpeed: number
+  airStartSpeed: number
   /** Shortest runway in metres this aircraft can use with a margin. */
   runwayNeeded: number
   gauges: GaugeSpec
@@ -442,7 +471,7 @@ const CESSNA: AircraftSpec = {
   role: 'Four-seat piston single',
   description:
     'The aircraft most pilots learn on. Slow and steady, with cables to the controls and nothing to save you from a stall.',
-  stats: { power: '180 hp', topSpeed: 123, stallSpeed: 48, climb: 730 },
+  stats: { power: '180 hp', topSpeed: 123, climb: 730 },
 
   // With 30% fuel, so full tanks bring it to the 1,157 kg maximum takeoff weight
   mass: 1030,
@@ -519,7 +548,8 @@ const CESSNA: AircraftSpec = {
   flapSecondsPerNotch: 1.5,
   retractableGear: false,
   gearSeconds: 3,
-  reverseThrust: 0.45,
+  // A fixed-pitch propeller cannot reverse
+  reverseThrust: 0,
   flyByWire: null,
   autobrake: false,
 
@@ -558,7 +588,7 @@ const CESSNA: AircraftSpec = {
   rotateSpeed: 55,
   climbSpeed: 75,
   approachSpeed: 65,
-  cruiseSpeed: 48,
+  airStartSpeed: 95,
   runwayNeeded: 500,
   gauges: {
     airspeed: {
@@ -607,9 +637,8 @@ type AirlinerPlan = {
   role: string
   description: string
   mass: number
-  /** Thrust in newtons per engine. */
-  thrust: number
-  thrustLabel: string
+  /** Engine rating for the aircraft picker, such as 2 × 27,000 lbf. */
+  powerLabel: string
   wingArea: number
   chord: number
   inertia: [pitch: number, yaw: number, roll: number]
@@ -619,21 +648,41 @@ type AirlinerPlan = {
   fuelDump: boolean
   /** Extra lift coefficient at full flap. Big wings with simpler flaps get less. */
   flapLift?: number
+  /** Change in stall angle at full flap: negative with slats, positive for a wing without them. */
+  flapStallShift?: number
+  /** Lift coefficient at zero angle of attack. A cambered, unswept wing gets more. */
+  cl0?: number
+  /** Drag coefficient at zero lift. Nacelles and gear fairings on a turboprop add to it. */
+  cd0?: number
+  /** Without ground spoilers and autobrakes, as on the ATR, you brake and dump lift yourself. */
+  spoilers?: boolean
   /** Maximum operating speed in knots, and Mach number. */
   vmo: number
   mmo: number
+  /** Top true airspeed in knots, for a turboprop that cannot reach its Mach limit. */
+  topSpeed?: number
   flapLabels: string[]
   flapSpeeds: number[]
   gearSpeed: number
   fuelCapacity: number
   /** Height of the wheels below the centreline, and where the gear legs stand. */
   gear: { y: number; noseZ: number; mainX: number; mainZ: number }
+  /** Stall speed in knots with landing flap at this mass. The checklist speeds come from it. */
   stallSpeed: number
   climb: number
   shape: AirlinerShape
-}
+} & (
+  | {
+      /** Thrust in newtons per engine, for turbofans. */
+      thrust: number
+    }
+  | {
+      /** Shaft power in watts per engine, for turboprops. */
+      shaftPower: number
+    }
+)
 
-/** Builds a jet airliner. They share one wing design scaled to each airframe. */
+/** Builds an airliner. They share one wing design scaled to each airframe. */
 function airliner(plan: AirlinerPlan): AircraftSpec {
   const { shape, gear } = plan
   const weight = plan.mass * GRAVITY
@@ -650,6 +699,30 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
   const length = shape.tailZ - shape.noseZ
   // Induced drag from the wing's aspect ratio, with a span efficiency of 0.75
   const aspectRatio = (halfSpan * 2) ** 2 / plan.wingArea
+  const spoilers = plan.spoilers ?? true
+  // Burn at full power: a turbofan's 1 kg/s per 92 kN, a turboprop's 0.28 kg per kWh
+  const engine: JetEngine | TurbopropEngine =
+    'shaftPower' in plan
+      ? {
+          type: 'turboprop',
+          shaftPower: plan.shaftPower * engines,
+          propEfficiency: 0.82,
+          // Caps the static thrust near 19 kN per megawatt, as momentum theory gives
+          staticThrustSpeed: 43,
+          idlePower: 0.06
+        }
+      : {
+          type: 'jet',
+          idleThrust: plan.thrust * engines * 0.05,
+          militaryThrust: plan.thrust * engines,
+          afterburnerThrust: plan.thrust * engines,
+          afterburnerFrom: 1,
+          speedLapse: 0.45
+        }
+  const fullBurn =
+    engine.type === 'turboprop'
+      ? (engine.shaftPower * 0.28) / 3.6e6
+      : engine.militaryThrust / 92_000
   return {
     id: plan.id,
     name: plan.name,
@@ -657,9 +730,9 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     role: plan.role,
     description: plan.description,
     stats: {
-      power: plan.thrustLabel,
-      topSpeed: plan.vmo,
-      stallSpeed: plan.stallSpeed,
+      power: plan.powerLabel,
+      // Mach limit at the tropopause, where jets cruise fastest
+      topSpeed: plan.topSpeed ?? Math.round((plan.mmo * speedOfSound(11_000)) / KNOT),
       climb: plan.climb
     },
 
@@ -671,18 +744,18 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     wingSpan: halfSpan * 2,
     chord: plan.chord,
 
-    cl0: 0.2,
+    cl0: plan.cl0 ?? 0.2,
     clAlpha: 5.2,
     flapLift: plan.flapLift ?? 1.05,
     // Flaps up the wing stalls near a lift coefficient of 1.45
     stallAlpha: 0.3,
     negativeStallAlpha: 0.2,
-    flapStallShift: -0.06,
+    flapStallShift: plan.flapStallShift ?? -0.06,
     stallSharpness: 40,
     stallHysteresis: 0.07,
     stallWarningMargin: 0.06,
 
-    cd0: 0.019,
+    cd0: plan.cd0 ?? 0.019,
     gearDrag: 0.018,
     flapDrag: 0.075,
     inducedDrag: 1 / (Math.PI * aspectRatio * 0.75),
@@ -691,8 +764,8 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     // Drag climbs steeply just past the maximum operating Mach number
     dragRiseMach: plan.mmo - 0.02,
     waveDrag: 0.06,
-    speedBrakeDrag: 0.05,
-    liftDump: 0.45,
+    speedBrakeDrag: spoilers ? 0.05 : 0,
+    liftDump: spoilers ? 0.45 : 0,
 
     cm0: plan.flyByWire ? 0.03 : 0.07,
     cmAlpha: -1.2,
@@ -713,21 +786,14 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     cnRudder: 0.04,
     cnAileron: -0.002,
 
-    engine: {
-      type: 'jet',
-      idleThrust: plan.thrust * engines * 0.05,
-      militaryThrust: plan.thrust * engines,
-      afterburnerThrust: plan.thrust * engines,
-      afterburnerFrom: 1,
-      speedLapse: 0.45
-    },
+    engine,
     engineCount: engines,
     spoolSeconds: 3.5,
     starterSeconds: 5,
     fuelCapacity: plan.fuelCapacity,
     fuelDump: plan.fuelDump,
-    fuelBurnIdle: (plan.thrust * engines) / 1_000_000,
-    fuelBurnFull: (plan.thrust * engines) / 92_000,
+    fuelBurnIdle: engine.type === 'turboprop' ? fullBurn * 0.2 : fullBurn * 0.092,
+    fuelBurnFull: fullBurn,
     fuelUnit: { label: 'kg', perKg: 1 },
 
     flapLabels: plan.flapLabels,
@@ -737,7 +803,8 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     flapSecondsPerNotch: 2.5,
     retractableGear: true,
     gearSeconds: 6,
-    reverseThrust: 0.4,
+    // A propeller's blades twist to reverse pitch and push harder than a fan's reversers
+    reverseThrust: engine.type === 'turboprop' ? 0.5 : 0.4,
     flyByWire: plan.flyByWire
       ? {
           alphaMargin: 0.07,
@@ -747,7 +814,7 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
           maxPitch: plan.pitchLimit ? 0.52 : undefined
         }
       : null,
-    autobrake: true,
+    autobrake: spoilers,
 
     maneuverSpeed: plan.stallSpeed * 1.48 * KNOT * 1.58,
     neverExceedSpeed: plan.vmo * KNOT,
@@ -775,7 +842,14 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
       ...shape.engines.flatMap(([x, z]) => [
         hull(-x, shape.engineY - shape.engineRadius * 0.85, z + 1, true),
         hull(x, shape.engineY - shape.engineRadius * 0.85, z + 1, true)
-      ])
+      ]),
+      // Propeller tips reach below the nacelles
+      ...(shape.props
+        ? shape.engines.flatMap(([x, z]) => [
+            hull(-x, shape.engineY - (shape.props?.radius ?? 0), z, true),
+            hull(x, shape.engineY - (shape.props?.radius ?? 0), z, true)
+          ])
+        : [])
     ],
     restHeight: gear.y - 0.2,
     wingtips: [
@@ -791,10 +865,12 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     ],
 
     rotateSpeed: Math.round(plan.stallSpeed * 1.38),
-    climbSpeed: 250,
+    // 250 kt below 10,000 ft, or less for a slow turboprop
+    climbSpeed: Math.min(250, plan.vmo - 80),
     approachSpeed: Math.round(plan.stallSpeed * 1.33),
-    cruiseSpeed: 115,
-    runwayNeeded: plan.mass > 300_000 ? 2800 : plan.mass > 120_000 ? 2600 : 1700,
+    airStartSpeed: Math.min(225, plan.vmo - 25),
+    runwayNeeded:
+      plan.mass > 300_000 ? 2800 : plan.mass > 120_000 ? 2600 : plan.mass > 40_000 ? 1700 : 1400,
     gauges: {
       airspeed: {
         min: 0,
@@ -806,15 +882,26 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
         cautionRange: [320, 350]
       },
       climb: 6000,
-      power: {
-        caption: 'N1 %',
-        max: 110,
-        labelEvery: 20,
-        tickEvery: 5,
-        labelScale: 1,
-        normalRange: [20, 100],
-        redline: 104
-      }
+      power:
+        engine.type === 'turboprop'
+          ? {
+              caption: 'TRQ %',
+              max: 120,
+              labelEvery: 20,
+              tickEvery: 5,
+              labelScale: 1,
+              normalRange: [0, 100],
+              redline: 100
+            }
+          : {
+              caption: 'N1 %',
+              max: 110,
+              labelEvery: 20,
+              tickEvery: 5,
+              labelScale: 1,
+              normalRange: [20, 100],
+              redline: 104
+            }
     },
     panel: 'glass',
     camera: {
@@ -826,38 +913,47 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
   }
 }
 
-const A320 = airliner({
-  id: 'a320',
-  name: 'Airbus A320',
-  label: 'A320',
+const A321 = airliner({
+  id: 'a321',
+  name: 'Airbus A321neo',
+  label: 'A321neo',
   role: 'Short-haul airliner',
   description:
-    'Fly-by-wire: the computers trim for you, stop the bank at 66°, and refuse to stall. The friendliest jet here.',
-  mass: 62_000,
-  thrust: 120_000,
-  thrustLabel: '2 × 27,000 lbf',
-  wingArea: 122.6,
+    'The longest A320-family jet, with new LEAP engines. Fly-by-wire trims for you, limits the bank, and refuses to stall.',
+  // A typical landing weight, under Airbus's 79.2 t maximum. With the takeoff fuel it weighs
+  // 79 t, well under the 97 t maximum takeoff weight of the long-range version.
+  mass: 72_000,
+  thrust: 143_000,
+  powerLabel: '2 × 32,160 lbf',
+  wingArea: 122.4,
   chord: 4.19,
-  inertia: [3_800_000, 4_900_000, 1_280_000],
+  // Radii of gyration of 19% of the length and 25% of the half span, typical of airliners
+  inertia: [5_200_000, 7_500_000, 1_550_000],
   flyByWire: true,
   pitchLimit: true,
   flapLabels: ['0', '1', '2', '3', 'FULL'],
-  fuelCapacity: 19_000,
+  fuelCapacity: 18_500,
   fuelDump: false,
-  gear: { y: 3.7, noseZ: -11.5, mainX: 3.8, mainZ: 1.1 },
-  stallSpeed: 104,
-  flapSpeeds: [230, 200, 185, 177],
+  gear: { y: 3.7, noseZ: -15.8, mainX: 3.8, mainZ: 1.1 },
+  // Airbus's 136 kt reference speed at maximum landing weight, plus the usual 5 kt, gives
+  // about 135 kt on final at this weight
+  stallSpeed: 101,
+  flapSpeeds: [238, 215, 195, 186],
   gearSpeed: 280,
   vmo: 350,
   mmo: 0.82,
+  // Its double-slotted flaps let the heavier wing fly at steeper angles for that approach
+  // speed, with the nose about 3° up on the glide path
+  flapLift: 1.25,
+  flapStallShift: -0.14,
   climb: 2500,
   shape: {
     type: 'airliner',
     radius: 1.98,
-    tall: 1,
-    noseZ: -16.6,
-    tailZ: 21,
-    decks: 1,
+    tall: 1.05,
+    noseZ: -20.8,
+    tailZ: 23.7,
+    mainAxles: 1,
     wing: {
       halfSpan: 17.9,
       y: -1.1,
@@ -868,14 +964,82 @@ const A320 = airliner({
       tipChord: 1.6,
       tip: 'sharklet'
     },
-    engines: [[5.75, -5.2]],
-    engineRadius: 1.1,
-    engineLength: 4.4,
-    engineY: -2.2,
+    engines: [[5.75, -5.4]],
+    engineRadius: 1.2,
+    engineLength: 5,
+    engineY: -2.05,
     tailSpan: 12.45,
     finHeight: 6,
     paint: '#f4f4f2',
-    accent: '#1c3f7a'
+    accent: '#00205b'
+  }
+})
+
+/**
+ * ATR 72-600: a high-wing regional turboprop with six-blade propellers and a T-tail. Its
+ * controls are cables with no protections, and it has no spoilers or autobrake.
+ */
+const ATR72 = airliner({
+  id: 'atr72',
+  name: 'ATR 72-600',
+  label: 'ATR 72',
+  role: 'Regional turboprop',
+  description:
+    'A 70-seat turboprop with a high wing and six-blade propellers. It will stall if you let it, and you do all the braking.',
+  // 22.35 t maximum landing weight; with the takeoff fuel it starts at its 23 t maximum
+  mass: 21_000,
+  shaftPower: 1_846_000,
+  powerLabel: '2 × 2,475 shp',
+  wingArea: 61,
+  chord: 2.26,
+  inertia: [680_000, 950_000, 300_000],
+  flyByWire: false,
+  flapLabels: ['0', '15', '30'],
+  fuelCapacity: 5000,
+  fuelDump: false,
+  gear: { y: 2.3, noseZ: -9.77, mainX: 2.05, mainZ: 1 },
+  // ATR's reference speed is 113 kt at maximum landing weight
+  stallSpeed: 82,
+  flapSpeeds: [185, 150],
+  gearSpeed: 185,
+  vmo: 250,
+  mmo: 0.55,
+  topSpeed: 275,
+  // A cambered, unswept wing with no slats: more lift flaps up, and an earlier stall flaps down
+  cl0: 0.45,
+  flapLift: 1.55,
+  flapStallShift: 0.02,
+  // Nacelles, gear fairings, and propellers add drag. This gives ATR's 275 kt top cruise.
+  cd0: 0.027,
+  spoilers: false,
+  climb: 1355,
+  shape: {
+    type: 'airliner',
+    radius: 1.43,
+    tall: 1,
+    noseZ: -12.8,
+    tailZ: 14.37,
+    mainAxles: 1,
+    wing: {
+      halfSpan: 13.525,
+      y: 1.15,
+      dihedral: 0.03,
+      rootZ: -1.4,
+      tipZ: -0.9,
+      rootChord: 2.6,
+      tipChord: 1.4,
+      tip: 'plain'
+    },
+    engines: [[4.05, -3.6]],
+    engineRadius: 0.62,
+    engineLength: 5,
+    engineY: 0.45,
+    props: { radius: 1.965, blades: 6 },
+    tailSpan: 7.3,
+    finHeight: 3.9,
+    tTail: true,
+    paint: '#f4f4f2',
+    accent: '#c8102e'
   }
 })
 
@@ -888,7 +1052,7 @@ const B737 = airliner({
     'Cables and hydraulics, no computer between you and the wing. It will stall if you let it, and the engines sit close to the ground.',
   mass: 66_000,
   thrust: 127_600,
-  thrustLabel: '2 × 28,690 lbf',
+  powerLabel: '2 × 28,690 lbf',
   wingArea: 127,
   chord: 4.1,
   inertia: [4_100_000, 5_300_000, 1_350_000],
@@ -909,7 +1073,7 @@ const B737 = airliner({
     tall: 1,
     noseZ: -17.4,
     tailZ: 22.1,
-    decks: 1,
+    mainAxles: 1,
     wing: {
       halfSpan: 17.95,
       y: -1,
@@ -940,7 +1104,7 @@ const B787 = airliner({
     'A long, flexible wing and two huge engines. Fly-by-wire with protections, and far more momentum than the narrow-bodies.',
   mass: 180_000,
   thrust: 316_000,
-  thrustLabel: '2 × 71,000 lbf',
+  powerLabel: '2 × 71,000 lbf',
   wingArea: 360.5,
   chord: 6.27,
   inertia: [32_000_000, 44_000_000, 14_000_000],
@@ -964,7 +1128,7 @@ const B787 = airliner({
     tall: 1,
     noseZ: -27.5,
     tailZ: 35.3,
-    decks: 1,
+    mainAxles: 2,
     wing: {
       halfSpan: 30,
       y: -1.6,
@@ -992,10 +1156,10 @@ const A350 = airliner({
   label: 'A350',
   role: 'Long-haul airliner',
   description:
-    'The longest twin here, with the A320 fly-by-wire and protections. It climbs hard but stops slowly, so plan your descent early.',
+    "Airbus's largest twin, with the A321neo fly-by-wire and protections. It climbs hard but stops slowly, so plan your descent early.",
   mass: 230_000,
   thrust: 431_000,
-  thrustLabel: '2 × 97,000 lbf',
+  powerLabel: '2 × 97,000 lbf',
   wingArea: 464.3,
   chord: 7.5,
   inertia: [56_000_000, 74_000_000, 21_000_000],
@@ -1006,7 +1170,7 @@ const A350 = airliner({
   fuelDump: true,
   gear: { y: 5.3, noseZ: -30.5, mainX: 5.3, mainZ: 2 },
   stallSpeed: 110,
-  flapSpeeds: [255, 212, 195, 186],
+  flapSpeeds: [260, 219, 206, 192],
   gearSpeed: 250,
   vmo: 340,
   mmo: 0.89,
@@ -1020,7 +1184,7 @@ const A350 = airliner({
     tall: 1.02,
     noseZ: -35,
     tailZ: 38.8,
-    decks: 1,
+    mainAxles: 3,
     wing: {
       halfSpan: 32.4,
       y: -1.7,
@@ -1039,6 +1203,66 @@ const A350 = airliner({
     finHeight: 9,
     paint: '#f4f4f2',
     accent: '#16406e'
+  }
+})
+
+/**
+ * Boeing 777-9: the largest twinjet, on a 72 m composite wing whose tips fold up for the
+ * gate. Boeing's planning figures are preliminary until it is certified; the speed limits
+ * come from the 777-300ER.
+ */
+const B777 = airliner({
+  id: 'b777',
+  name: 'Boeing 777-9',
+  label: '777-9',
+  role: 'Long-haul airliner',
+  description:
+    'The largest twinjet, with GE9X engines and wingtips that fold up at the gate. Heavy and slow to stop, so plan ahead.',
+  // 266 t maximum landing weight; full tanks bring it to its 351.5 t maximum takeoff weight
+  mass: 241_000,
+  thrust: 467_000,
+  powerLabel: '2 × 105,000 lbf',
+  wingArea: 516.7,
+  chord: 8,
+  inertia: [63_000_000, 90_000_000, 27_000_000],
+  flyByWire: true,
+  flapLabels: ['Up', '1', '5', '15', '20', '25', '30'],
+  fuelCapacity: 157_500,
+  fuelDump: true,
+  gear: { y: 5.6, noseZ: -30.33, mainX: 5.41, mainZ: 2 },
+  stallSpeed: 106,
+  flapSpeeds: [255, 235, 215, 195, 185, 170],
+  gearSpeed: 270,
+  vmo: 330,
+  mmo: 0.87,
+  flapLift: 0.8,
+  climb: 2100,
+  shape: {
+    type: 'airliner',
+    radius: 3.1,
+    tall: 1,
+    noseZ: -36.2,
+    tailZ: 40.5,
+    mainAxles: 3,
+    wing: {
+      halfSpan: 35.88,
+      y: -1.8,
+      dihedral: 0.1,
+      rootZ: -10,
+      tipZ: 10,
+      rootChord: 14,
+      tipChord: 2,
+      tip: 'raked',
+      fold: 3.45
+    },
+    engines: [[10.64, -10.24]],
+    engineRadius: 2.1,
+    engineLength: 6.5,
+    engineY: -2.6,
+    tailSpan: 24.56,
+    finHeight: 10.5,
+    paint: '#f4f4f2',
+    accent: '#0033a1'
   }
 })
 
@@ -1064,7 +1288,7 @@ function concorde(): AircraftSpec {
     tall: 1.05,
     noseZ: -32,
     tailZ: 29.7,
-    decks: 1,
+    mainAxles: 2,
     wing: {
       halfSpan: 12.8,
       y: -0.9,
@@ -1095,7 +1319,7 @@ function concorde(): AircraftSpec {
     role: 'Supersonic airliner',
     description:
       'Mach 2 above 55,000 ft on four reheated engines. Droop the nose with F to see the runway, and land fast and nose-high.',
-    stats: { power: '4 × 38,050 lbf', topSpeed: 1180, stallSpeed: 135, climb: 5000 },
+    stats: { power: '4 × 38,050 lbf', topSpeed: 1180, climb: 5000 },
 
     mass,
     inertiaPitch: 20_000_000,
@@ -1221,7 +1445,7 @@ function concorde(): AircraftSpec {
     rotateSpeed: 195,
     climbSpeed: 250,
     approachSpeed: 165,
-    cruiseSpeed: 150,
+    airStartSpeed: 290,
     runwayNeeded: 3000,
     gauges: {
       airspeed: {
@@ -1292,7 +1516,7 @@ function b2(): AircraftSpec {
     role: 'Stealth strategic bomber',
     description:
       'A flying wing with no tail. The computers keep it pointing straight. It has no flaps, so it lands fast and floats a long way.',
-    stats: { power: '4 × 17,300 lbf', topSpeed: 550, stallSpeed: 108, climb: 3000 },
+    stats: { power: '4 × 17,300 lbf', topSpeed: 550, climb: 3000 },
 
     mass,
     // Mass spread along the span: hard to roll, easy to pitch, as the whole aircraft is
@@ -1431,7 +1655,7 @@ function b2(): AircraftSpec {
     rotateSpeed: 150,
     climbSpeed: 250,
     approachSpeed: 140,
-    cruiseSpeed: 125,
+    airStartSpeed: 245,
     // Published takeoff run 2,040 m at full weight
     runwayNeeded: 2600,
     gauges: {
@@ -1534,7 +1758,7 @@ const F22: AircraftSpec = {
   role: 'Stealth air superiority fighter',
   description:
     'Seventy thousand pounds of thrust from two engines. It holds Mach 1.5 without the afterburner. Swivelling nozzles turn the nose in slow, tight turns where other jets would stall.',
-  stats: { power: '2 × 35,000 lbf', topSpeed: 1290, stallSpeed: 110, climb: 62_000 },
+  stats: { power: '2 × 35,000 lbf', topSpeed: 1290, climb: 62_000 },
 
   // Empty, with missiles in its bays and 30% fuel
   mass: 22_800,
@@ -1626,7 +1850,7 @@ const F22: AircraftSpec = {
   rotateSpeed: 140,
   climbSpeed: 320,
   approachSpeed: 145,
-  cruiseSpeed: 180,
+  airStartSpeed: 350,
   // Every strip on the map: it stops from approach speed well inside the 1,000 m one
   runwayNeeded: 1000,
   gauges: fighterGauges('RPM %'),
@@ -1642,7 +1866,7 @@ const F35: AircraftSpec = {
   role: 'Stealth strike fighter',
   description:
     'Built around the most powerful fighter engine ever made. Its weapons ride inside to keep it off radar, and it flies steady and precise down low.',
-  stats: { power: '43,000 lbf', topSpeed: 1040, stallSpeed: 120, climb: 45_000 },
+  stats: { power: '43,000 lbf', topSpeed: 918, climb: 45_000 },
 
   // Empty, with internal weapons and 30% fuel
   mass: 18_000,
@@ -1730,7 +1954,7 @@ const F35: AircraftSpec = {
   rotateSpeed: 150,
   climbSpeed: 300,
   approachSpeed: 150,
-  cruiseSpeed: 180,
+  airStartSpeed: 350,
   // Every strip on the map: it stops from approach speed well inside the 1,000 m one
   runwayNeeded: 1000,
   gauges: fighterGauges('RPM %'),
@@ -1767,7 +1991,7 @@ function mustang(): AircraftSpec {
     role: 'Piston fighter',
     description:
       'A 1,490 hp Merlin on a tail-dragger. Hold right rudder as the power comes up, raise the tail before it flies, and go easy on the brakes.',
-    stats: { power: '1,490 hp', topSpeed: 380, stallSpeed: 87, climb: 3200 },
+    stats: { power: '1,490 hp', topSpeed: 380, climb: 3200 },
 
     mass,
     // From the parts' masses and distances: the engine and propeller far forward, the guns
@@ -1781,16 +2005,16 @@ function mustang(): AircraftSpec {
     chord: 2,
 
     // Lift slope of an unswept wing of aspect ratio 5.9 with the fuselage. The wing sits
-    // about 1° up on the thrust line. Clean it stalls near CL 1.45, which is the manual's
-    // 102 mph at 9,000 lb; the flaps add the little the manual shows for 95 mph.
+    // about 1° up on the thrust line. Clean, the lift peaks near CL 1.42 at 17°, which is
+    // the manual's 102 mph at 9,000 lb; the flaps add the little the manual shows for 95 mph.
     cl0: 0.15,
     clAlpha: 4.5,
     flapLift: 0.35,
-    stallAlpha: 0.29,
+    stallAlpha: 0.34,
     negativeStallAlpha: 0.2,
     flapStallShift: 0.03,
     // The laminar-flow wing stalls abruptly, with little buffet first
-    stallSharpness: 45,
+    stallSharpness: 60,
     stallHysteresis: 0.08,
     stallWarningMargin: 0.05,
 
@@ -1920,7 +2144,7 @@ function mustang(): AircraftSpec {
     rotateSpeed: 95,
     climbSpeed: 150,
     approachSpeed: 105,
-    cruiseSpeed: 130,
+    airStartSpeed: 250,
     runwayNeeded: 900,
     gauges: {
       airspeed: {
@@ -2008,7 +2232,7 @@ function shuttle(): AircraftSpec {
     role: 'Unpowered orbital glider',
     description:
       'No engines on the way home: one try at the runway. Dive steeply at 300 kt with the speed brake, flare at 2,000 ft, and drop the gear at 300 ft.',
-    stats: { power: 'None: a glider', topSpeed: 333, stallSpeed: 147, climb: 0 },
+    stats: { power: 'None: a glider', topSpeed: 333, climb: 0 },
 
     mass,
     // About 0.9, 6.5, and 6.8 million slug ft² near landing weight: long and heavy at both
@@ -2145,7 +2369,7 @@ function shuttle(): AircraftSpec {
     rotateSpeed: 195,
     climbSpeed: 300,
     approachSpeed: 290,
-    cruiseSpeed: 150,
+    airStartSpeed: 290,
     // Rollouts ran 2,400-3,000 m
     runwayNeeded: 3500,
     gauges: {
@@ -2195,7 +2419,7 @@ function blackHawk(): AircraftSpec {
     role: 'Twin-engine utility helicopter',
     description:
       'Hovers, lands on rooftops and ship decks, and carries a stability system that holds it level when you let go.',
-    stats: { power: '2 × 1,890 shp', topSpeed: 193, stallSpeed: 0, climb: 1650 },
+    stats: { power: '2 × 1,890 shp', topSpeed: 193, climb: 1650 },
 
     // With 30% fuel, two pilots, and a light load
     mass: 7000,
@@ -2334,7 +2558,7 @@ function blackHawk(): AircraftSpec {
     rotateSpeed: 0,
     climbSpeed: 80,
     approachSpeed: 60,
-    cruiseSpeed: 70,
+    airStartSpeed: 135,
     runwayNeeded: 0,
     gauges: {
       airspeed: {
@@ -2370,10 +2594,12 @@ const BLACK_HAWK = blackHawk()
 export const HANGAR: AircraftSpec[] = [
   CESSNA,
   P51,
-  A320,
+  ATR72,
+  A321,
   B737,
   B787,
   A350,
+  B777,
   CONCORDE,
   F22,
   F35,
@@ -2396,4 +2622,41 @@ export function engineArms(spec: AircraftSpec) {
   if (shape.type !== 'airliner' && shape.type !== 'bomber') return [0]
   const right = shape.engines.map(([x]) => x).sort((a, b) => a - b)
   return [...right.map(x => -x).reverse(), ...right]
+}
+
+// Most lift each aircraft's wing gives in level flight, flaps up and fully down
+const peakLift = new WeakMap<AircraftSpec, [clean: number, full: number]>()
+
+/**
+ * Highest lift coefficient the wing reaches at a flap position from 0 to 1, by the flight
+ * model's own lift curve. Fly-by-wire stops the angle of attack short of the peak.
+ */
+function maxLift(spec: AircraftSpec, flap: number) {
+  let peaks = peakLift.get(spec)
+  if (!peaks) {
+    const search = (setting: number) => {
+      const stall = spec.stallAlpha - setting * spec.flapStallShift
+      const limit = spec.flyByWire ? stall - spec.flyByWire.alphaMargin : Number.POSITIVE_INFINITY
+      let best = 0
+      for (let alpha = 0; alpha <= Math.min(limit, 1.2); alpha += 0.0005) {
+        const separated = 1 / (1 + Math.exp(-(alpha - stall) * spec.stallSharpness))
+        const attached = spec.cl0 + setting * spec.flapLift + spec.clAlpha * alpha
+        const plate = 2 * Math.sin(alpha) * Math.cos(alpha)
+        best = Math.max(best, attached + (plate - attached) * separated)
+      }
+      return best
+    }
+    peaks = [search(0), search(1)]
+    peakLift.set(spec, peaks)
+  }
+  return peaks[0] + (peaks[1] - peaks[0]) * flap
+}
+
+/**
+ * Slowest indicated airspeed in m/s that holds level flight at 1 g, for a mass in kg and a
+ * flap position from 0 to 1. Helicopters have no stall speed, so it is 0 for them.
+ */
+export function stallSpeed(spec: AircraftSpec, mass: number, flap: number) {
+  if (spec.rotor) return 0
+  return Math.sqrt((2 * mass * GRAVITY) / (SEA_LEVEL_DENSITY * spec.wingArea * maxLift(spec, flap)))
 }

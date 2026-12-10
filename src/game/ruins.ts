@@ -40,8 +40,6 @@ function buildSites(): Site[] {
 const SITES = buildSites()
 /** Buildings on the whole map that a bomb can bring down. */
 export const SITE_COUNT = SITES.length
-/** Buildings in each city, in the order of CITIES. */
-export const CITY_BUILDINGS = CITIES.map((_, i) => SITES.filter(site => site.city === i).length)
 
 /** Where each bomb burst, and every building it brought down. Cleared for each flight. */
 export class Ruins {

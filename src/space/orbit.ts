@@ -65,6 +65,3 @@ export function stationAt(
   out.quaternion.setFromRotationMatrix(basis.makeBasis(right, up, back))
   return out
 }
-
-/** The station turns once per orbit about the planet's axis, in the same sense it travels. */
-export const STATION_SPIN = new Vector3(0, MEAN_MOTION, 0)

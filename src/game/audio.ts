@@ -123,7 +123,16 @@ export class Sound {
     let rpm = 0
     for (const state of sim.engines) rpm = Math.max(rpm, state.rpm)
     const { rotor } = sim.spec
-    const turning = flying && (rotor ? sim.rotorSpeed > 0.05 : jet ? rpm > 15 : rpm > 50)
+    const turboprop = sim.spec.engine.type === 'turboprop'
+    const turning =
+      flying &&
+      (rotor
+        ? sim.rotorSpeed > 0.05
+        : turboprop
+          ? sim.enginesRunning > 0
+          : jet
+            ? rpm > 15
+            : rpm > 50)
     if (rotor) {
       // Each blade slaps the air once a turn, about 17 times a second at full rotor speed
       const slap = Math.max(1, (sim.rotorSpeed * rotor.speed * rotor.blades) / (Math.PI * 2))
@@ -140,6 +149,14 @@ export class Sound {
       engineSub.frequency.setTargetAtTime(45 + rpm * 0.5, now, 0.1)
       engineFilter.frequency.setTargetAtTime(4000, now, 0.05)
       engineGain?.gain.setTargetAtTime(turning ? 0.012 + 0.02 * sim.enginePower : 0, now, 0.1)
+    } else if (turboprop) {
+      // Six blades at about 1,000 rpm buzz near 100 Hz, over the whine of the turbine
+      const buzz = 70 + 40 * sim.enginePower
+      engine.type = 'sawtooth'
+      engine.frequency.setTargetAtTime(buzz, now, 0.1)
+      engineSub.frequency.setTargetAtTime(buzz / 2, now, 0.1)
+      engineFilter.frequency.setTargetAtTime(500 + 900 * sim.enginePower, now, 0.05)
+      engineGain?.gain.setTargetAtTime(turning ? 0.03 + 0.06 * sim.enginePower : 0, now, 0.1)
     } else {
       // A four-cylinder engine fires twice per revolution
       const firing = Math.max(rpm / 30, 1)

@@ -16,7 +16,7 @@ const atMinimums = (sim: FlightSim, nav: Navigator) =>
 const CALM = new Vector3()
 
 test.each([
-  ['a320', 'ILS 05 NGT'],
+  ['a321', 'ILS 05 NGT'],
   ['b737', 'ILS 05 NGT'],
   ['b787', 'ILS 05 NGT'],
   ['a350', 'ILS 05 NGT'],
@@ -33,7 +33,13 @@ test.each([
   // Start 6 km left of the centreline, beyond the first waypoint, flying parallel to it
   const start = onCentreline(approach.end, 26_000, -6000)
   const heading = (approach.end.heading * Math.PI) / 180
-  sim.placeInAir(start.x, approach.fixes[0].altitude + 300, start.z, heading, spec.cruiseSpeed)
+  sim.placeInAir(
+    start.x,
+    approach.fixes[0].altitude + 300,
+    start.z,
+    heading,
+    spec.airStartSpeed * KNOT
+  )
   pilot.resetForAir(spec)
   nav.select(approach, sim)
   pilot.flyApproach(true, sim, nav)
@@ -71,7 +77,7 @@ test.each([
   expect(spoken).toContain('100')
 })
 
-test.each(['a320', 'b787', 'b2'])(
+test.each(['a321', 'b787', 'b2'])(
   'the %s autopilot lands itself and brakes on the centreline',
   id => {
     const spec = HANGAR.find(candidate => candidate.id === id)
@@ -117,10 +123,10 @@ test.each(['a320', 'b787', 'b2'])(
 )
 
 test('level change climbs to the altitude knob at the speed knob, then holds it', () => {
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
-  if (!spec) throw new Error('Missing a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
+  if (!spec) throw new Error('Missing a321')
   const sim = new FlightSim(ISLAND_GROUND, spec)
-  sim.placeInAir(0, 3000, 40_000, 0, spec.cruiseSpeed)
+  sim.placeInAir(0, 3000, 40_000, 0, spec.airStartSpeed * KNOT)
   const pilot = new Pilot()
   pilot.resetForAir(spec, sim)
   pilot.press('KeyX', false, sim)
@@ -143,7 +149,7 @@ test.each([
   ['PAZ', 'CBI'],
   ['CBI', 'RDG']
 ])('the autopilot flies a flight plan from %s to %s and down its approach', (fromCode, toCode) => {
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
   const from = AIRPORTS.find(airport => airport.code === fromCode)
   const to = AIRPORTS.find(airport => airport.code === toCode)
   if (!spec || !from || !to) throw new Error('Missing aircraft or airports')
@@ -190,8 +196,8 @@ test.each([
 })
 
 test('flying level at a mountain gives a terrain warning, then pull up', () => {
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
-  if (!spec) throw new Error('Missing a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
+  if (!spec) throw new Error('Missing a321')
   const sim = new FlightSim(ISLAND_GROUND, spec)
   // Over low ground 4.5 km east of a 715 m peak, heading west below its top
   sim.placeInAir(39_700, 500, 7200, (3 * Math.PI) / 2, 120)

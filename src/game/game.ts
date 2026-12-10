@@ -592,7 +592,7 @@ class Game {
     const spec = this.changeAircraft()
     const airport = this.state.departure
     const runway = airport.runways[0]
-    const distance = spec.cruiseSpeed * 100
+    const distance = spec.airStartSpeed * KNOT * 100
     const start = fromStrip(runway, -runway.length / 2 - distance, 0)
     // On the glide path when the runway has an approach, its course already tuned in.
     // Otherwise 300 m above the highest ground between the start and the runway.
@@ -607,14 +607,14 @@ class Game {
         const spot = fromStrip(runway, -runway.length / 2 - along, 0)
         ridge = Math.max(ridge, heightAt(spot.x, spot.z))
       }
-      altitude = Math.max(airport.elevation + spec.cruiseSpeed * 9, ridge + 300)
+      altitude = Math.max(airport.elevation + spec.airStartSpeed * KNOT * 9, ridge + 300)
     }
     this.sim.placeInAir(
       start.x,
       altitude,
       start.z,
       (runway.heading * Math.PI) / 180,
-      spec.cruiseSpeed
+      spec.airStartSpeed * KNOT
     )
     this.pilot.resetForAir(spec, this.sim)
     this.settle(0, 0, !spec.retractableGear)

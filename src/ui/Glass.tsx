@@ -3,7 +3,7 @@ import { Quaternion, Vector3 } from 'three'
 import { game, useGame } from '../game/game'
 import { WARNINGS } from '../game/gpws'
 import { COCKPIT_FOV, horizonShift, onCameraMoved } from '../scene/CameraRig'
-import type { AircraftSpec } from '../sim/aircraft'
+import { type AircraftSpec, stallSpeed } from '../sim/aircraft'
 import type { Controls, EngineState, FlightSim } from '../sim/flight-sim'
 import { AIRPORTS } from '../world/island'
 import { flightModes } from './modes'
@@ -109,8 +109,9 @@ export function PrimaryFlightDisplay({ spec }: { spec: AircraftSpec }) {
           label?.setAttribute('y', speedAt(value).toFixed(1))
           setText(label, value < 0 ? '' : String(value))
         })
-        // Red band from the stall speed down
-        const stallTop = clamp(speedAt(spec.stats.stallSpeed), 16, 150)
+        // Red band from the stall speed down, for this weight and flap setting
+        const stall = stallSpeed(spec, sim.mass, sim.flapPosition) * KNOTS_PER_MS
+        const stallTop = clamp(speedAt(stall), 16, 150)
         stallBand.current?.setAttribute('y', stallTop.toFixed(1))
         stallBand.current?.setAttribute('height', (150 - stallTop).toFixed(1))
         // Striped band from the highest safe speed up: the red line, or the flap or gear limit

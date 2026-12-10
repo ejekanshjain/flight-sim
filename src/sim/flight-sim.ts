@@ -3,12 +3,14 @@ import {
   type AircraftSpec,
   engineArms,
   GRAVITY,
+  isProp,
   KNOT,
   type PistonEngine,
   ROLLING_FRICTION,
   type RotorSpec,
   SEA_LEVEL_DENSITY,
-  speedOfSound
+  speedOfSound,
+  type TurbopropEngine
 } from './aircraft'
 
 export type Surface = 'runway' | 'grass' | 'water'
@@ -198,6 +200,21 @@ export const airDensity = (altitude: number) => SEA_LEVEL_DENSITY * Math.exp(-al
  */
 const pistonAir = (engine: PistonEngine, density: number) =>
   Math.min(1, density / airDensity(engine.criticalAltitude ?? 0))
+
+// Turbine power a turboprop has beyond its rating, which it spends to hold power with height
+const TURBOPROP_RESERVE = 1.15
+
+/** Share of a turbine's sea level power the air allows. */
+const turbineAir = (density: number) => (density / SEA_LEVEL_DENSITY) ** 0.8
+
+/**
+ * Share of a propeller engine's rated power the air allows. A turboprop is flat-rated: its
+ * turbine could give 15% more than the rating, so it keeps full power higher up.
+ */
+const propAir = (engine: PistonEngine | TurbopropEngine, density: number) =>
+  engine.type === 'piston'
+    ? pistonAir(engine, density)
+    : Math.min(1, TURBOPROP_RESERVE * turbineAir(density))
 
 // Scratch objects, reused every step to avoid allocations
 const qInv = new Quaternion()
@@ -532,7 +549,7 @@ export class FlightSim {
       A.inducedDrag * cl * cl
     const thrust = Math.max(0, qS * cd - weight * Math.sin(glide)) / working
     const power = this.powerFor(thrust, speed, density)
-    const idle = A.engine.type === 'piston' ? A.engine.idlePower : 0
+    const idle = isProp(A.engine) ? A.engine.idlePower : 0
     return { alpha, power, throttle: clamp((power - idle) / (1 - idle), 0, 1) }
   }
 
@@ -540,9 +557,9 @@ export class FlightSim {
   private powerFor(thrust: number, speed: number, density: number) {
     const engine = this.spec.engine
     const thin = density / SEA_LEVEL_DENSITY
-    if (engine.type === 'piston') {
+    if (isProp(engine)) {
       const full =
-        (engine.shaftPower * engine.propEfficiency * pistonAir(engine, density)) /
+        (engine.shaftPower * engine.propEfficiency * propAir(engine, density)) /
         Math.hypot(speed, engine.staticThrustSpeed)
       return clamp(thrust / full, 0, 1)
     }
@@ -864,8 +881,7 @@ export class FlightSim {
       (rhoA * tip ** 3 * lift * rotor.profileDrag * (1 + 4.65 * mu * mu)) / (4 * rotor.liftSlope)
     const main = thrust * (INDUCED_LOSS * this.inflow + through) + profile
     const needed = main + TAIL_SHARE * Math.max(main, 0) + ACCESSORY_POWER
-    const available =
-      A.engine.type === 'turboshaft' ? A.engine.shaftPower * this.turbineAir(density) : 0
+    const available = A.engine.type === 'turboshaft' ? A.engine.shaftPower * turbineAir(density) : 0
     let delivered = 0
     for (const engine of this.engines) delivered += engine.power * available
     // The rotor speeds up or slows on the difference. The freewheel clutch lets the rotor
@@ -887,7 +903,7 @@ export class FlightSim {
     // The torque gauge reads each engine's output against its sea level rating
     let torqueShare = 0
     for (const engine of this.engines) {
-      engine.rpm = engine.power * this.turbineAir(density) * 100
+      engine.rpm = engine.power * turbineAir(density) * 100
       torqueShare += engine.rpm
     }
     this.rpm = torqueShare / this.engines.length
@@ -976,18 +992,13 @@ export class FlightSim {
     )
   }
 
-  /** Share of a turbine's sea level power the air allows. */
-  private turbineAir(density: number) {
-    return (density / SEA_LEVEL_DENSITY) ** 0.8
-  }
-
   /** Thrust in newtons at a forward airspeed in m/s if every engine ran like `state`. */
   private thrust(forwardSpeed: number, density: number, state: EngineState) {
     const engine = this.spec.engine
     const thin = density / SEA_LEVEL_DENSITY
-    if (engine.type === 'piston') {
+    if (isProp(engine)) {
       return (
-        (state.power * engine.shaftPower * engine.propEfficiency * pistonAir(engine, density)) /
+        (state.power * engine.shaftPower * engine.propEfficiency * propAir(engine, density)) /
         Math.hypot(forwardSpeed, engine.staticThrustSpeed)
       )
     }
@@ -1006,7 +1017,10 @@ export class FlightSim {
     return (dry + boost) * lapse * thin ** 0.7
   }
 
-  /** Reading for one engine's power gauge: propeller rpm, or percent of full speed for a jet. */
+  /**
+   * Reading for one engine's power gauge: propeller rpm, percent of full speed for a jet, or
+   * percent torque for a turbine driving a propeller or rotor.
+   */
   private engineSpeed(forwardSpeed: number, state: EngineState) {
     const engine = this.spec.engine
     // While the starter turns it, the engine speeds up toward light-off
@@ -1017,7 +1031,7 @@ export class FlightSim {
       const idle = engine.speedLapse > 0 ? 20 : 62
       return idle + (100 - idle) * Math.min(1, state.power / engine.afterburnerFrom) ** 0.7
     }
-    if (engine.type === 'turboshaft') return state.power * 100
+    if (engine.type === 'turboshaft' || engine.type === 'turboprop') return state.power * 100
     if (!state.running) {
       return state.starting > 0 ? 150 + 150 * cranking : Math.min(900, 12 * forwardSpeed)
     }
@@ -1110,7 +1124,7 @@ export class FlightSim {
     const canStart = this.powered && controls.fuelPumps
     // One starter turns at a time, so switched-on engines start in order
     let starterBusy = !canStart
-    const idle = A.engine.type === 'piston' ? A.engine.idlePower : 0
+    const idle = isProp(A.engine) ? A.engine.idlePower : 0
     const spool = 1 - Math.exp(-dt / A.spoolSeconds)
     let power = 0
     let running = 0
@@ -1119,7 +1133,7 @@ export class FlightSim {
     // as the intake slows down. Jets burn more per newton as the Mach number rises.
     const density = airDensity(this.position.y)
     const thin = density / SEA_LEVEL_DENSITY
-    let fuelFlow = A.engine.type === 'piston' ? pistonAir(A.engine, density) : thin
+    let fuelFlow = isProp(A.engine) ? propAir(A.engine, density) : thin
     if (A.engine.type === 'jet') {
       const mach = Math.min(1, this.mach)
       fuelFlow = thin ** 0.7 * speedFactor(A.engine.speedLapse, this.mach) * (1 + TSFC_RISE * mach)

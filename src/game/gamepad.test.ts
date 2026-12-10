@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { HANGAR } from '../sim/aircraft'
+import { HANGAR, KNOT } from '../sim/aircraft'
 import { FlightSim, type Ground } from '../sim/flight-sim'
 import { Controller, type MenuPad, padKind } from './gamepad'
 import { Look } from './look'
@@ -11,7 +11,7 @@ const FLAT: Ground = { heightAt: () => 0.01, surfaceAt: () => 'runway' }
 function setup() {
   const spec = HANGAR.find(candidate => candidate.retractableGear) ?? HANGAR[0]
   const sim = new FlightSim(FLAT, spec)
-  sim.placeInAir(0, 1000, 0, 0, spec.cruiseSpeed)
+  sim.placeInAir(0, 1000, 0, 0, spec.airStartSpeed * KNOT)
   const pilot = new Pilot()
   pilot.resetForAir(spec, sim)
   const used: string[] = []

@@ -901,10 +901,10 @@ export const MISSIONS: Mission[] = [
     id: 'airliner-start',
     title: 'Airliner Startup and Taxi',
     category: 'Tutorial',
-    aircraft: 'a320',
-    summary: 'Bring an A320 to life at the gate, taxi out, and take off.',
+    aircraft: 'a321',
+    summary: 'Bring an A321neo to life at the gate, taxi out, and take off.',
     briefing:
-      'Your A320 is cold and dark at a Coral Bay gate. Power it up, start both engines, push back, follow the yellow lines to the runway, and take off.',
+      'Your A321neo is cold and dark at a Coral Bay gate. Power it up, start both engines, push back, follow the yellow lines to the runway, and take off.',
     start: { kind: 'stand', airport: 'CBI' },
     objectives: [
       ...startup(2),
@@ -928,10 +928,10 @@ export const MISSIONS: Mission[] = [
     id: 'autopilot-ils',
     title: 'Autopilot and ILS',
     category: 'Tutorial',
-    aircraft: 'a320',
+    aircraft: 'a321',
     summary: 'Let the autopilot fly an instrument approach and land.',
     briefing:
-      'Your A320 is south-west of Northgate with the ILS for runway 05 tuned in. Engage the autopilot and let it fly the approach. You set the gear and flaps, and the autopilot lands the aircraft. The coach under the steps says what to do next.',
+      'Your A321neo is south-west of Northgate with the ILS for runway 05 tuned in. Engage the autopilot and let it fly the approach. You set the gear and flaps, and the autopilot lands the aircraft. The coach under the steps says what to do next.',
     start: { kind: 'approach', approach: 'ILS 05 NGT', distance: 24_000, speed: 220, level: true },
     approach: 'ILS 05 NGT',
     objectives: [
@@ -1067,10 +1067,10 @@ export const MISSIONS: Mission[] = [
     id: 'morning-shuttle',
     title: 'Morning Shuttle',
     category: 'Airline',
-    aircraft: 'a320',
+    aircraft: 'a321',
     summary: 'Fly passengers from Coral Bay to Eastmark, gate to gate.',
     briefing:
-      'A full A320 waits at a Coral Bay gate with a flight plan to Eastmark loaded. Start up, take off, let the autopilot follow the route, land gently, and park at an Eastmark gate.',
+      'A full A321neo waits at a Coral Bay gate with a flight plan to Eastmark loaded. Start up, take off, let the autopilot follow the route, land gently, and park at an Eastmark gate.',
     start: { kind: 'stand', airport: 'CBI' },
     destination: 'EMK',
     objectives: [
@@ -1160,10 +1160,10 @@ export const MISSIONS: Mission[] = [
     id: 'dual-fire',
     title: 'Double Engine Fire',
     category: 'Challenge',
-    aircraft: 'a320',
+    aircraft: 'a321',
     summary: 'Both engines burn after takeoff. Put out the fires and glide to safety.',
     briefing:
-      'Your A320 has just left Coral Bay, climbing through 4,500 ft over the sea. Both engines are about to catch fire. Shut them down, fire the extinguishers, then glide with no power to a runway. Coral Bay is 8 km behind you, and two smaller fields are closer. If none is in reach, ditch gently in the sea.',
+      'Your A321neo has just left Coral Bay, climbing through 4,500 ft over the sea. Both engines are about to catch fire. Shut them down, fire the extinguishers, then glide with no power to a runway. Coral Bay is 8 km behind you, and two smaller fields are closer. If none is in reach, ditch gently in the sea.',
     start: { kind: 'air', ...FIRE_START, altitude: 1370, heading: 90, speed: 220 },
     script: c => {
       if (c.time < FIRE_AT || c.sim.engines.every(engine => engine.failed)) return
@@ -1214,10 +1214,10 @@ export const MISSIONS: Mission[] = [
     id: 'gear-stuck',
     title: "Gear Won't Come Down",
     category: 'Challenge',
-    aircraft: 'a320',
-    summary: 'The landing gear is stuck up. Land the A320 on its belly.',
+    aircraft: 'a321',
+    summary: 'The landing gear is stuck up. Land the A321neo on its belly.',
     briefing:
-      'You are on the ILS to runway 05 at Northgate in an A320, and the landing gear will not come down. The fire crews are standing by. Set full flap, fly the glide path, and touch down gently on the belly with the wings level. Then keep it straight while it slides to a stop.',
+      'You are on the ILS to runway 05 at Northgate in an A321neo, and the landing gear will not come down. The fire crews are standing by. Set full flap, fly the glide path, and touch down gently on the belly with the wings level. Then keep it straight while it slides to a stop.',
     start: {
       kind: 'approach',
       approach: 'ILS 05 NGT',
@@ -1420,10 +1420,10 @@ export const MISSIONS: Mission[] = [
     id: 'storm-approach',
     title: 'Storm Approach',
     category: 'Challenge',
-    aircraft: 'a320',
-    summary: 'Fly an A320 through a microburst on short final and land in a thunderstorm.',
+    aircraft: 'a321',
+    summary: 'Fly an A321neo through a microburst on short final and land in a thunderstorm.',
     briefing:
-      'A thunderstorm hangs over Coral Bay. Your A320 is on the ILS to runway 09 in heavy rain, rough air, and lightning. A microburst sits on short final: first a headwind, then sinking air and a tailwind. When WINDSHEAR flashes, add full power and raise the nose. Then land and stop on the runway.',
+      'A thunderstorm hangs over Coral Bay. Your A321neo is on the ILS to runway 09 in heavy rain, rough air, and lightning. A microburst sits on short final: first a headwind, then sinking air and a tailwind. When WINDSHEAR flashes, add full power and raise the nose. Then land and stop on the runway.',
     start: { kind: 'approach', approach: 'ILS 09 CBI', distance: 16_000, speed: 180, flapNotch: 2 },
     approach: 'ILS 09 CBI',
     weather: 'storm',
@@ -1450,7 +1450,7 @@ export const MISSIONS: Mission[] = [
     id: 'night-fog',
     title: 'Night Fog',
     category: 'Challenge',
-    aircraft: 'a320',
+    aircraft: 'a321',
     summary: 'Land at night in thick fog with the ILS.',
     briefing:
       'Visibility is under 1 km at Northgate and it is dark. Fly the ILS to runway 23 by the needles, by hand or with the autopilot. The runway lights appear late.',

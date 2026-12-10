@@ -21,7 +21,7 @@ const SHORT_FINAL = 200 * FEET
 // Metres off the centreline that ask for the full turn back, per m/s of ground speed. Light
 // aircraft swing across the line quickly, so the turn back eases in over 18 m at 70 kt;
 // jets turn slowly, and need to be firmly back on the line before the runway.
-const FULL_TURN_SECONDS = { piston: 0.5, jet: 0.25, turboshaft: 0.5 }
+const FULL_TURN_SECONDS = { piston: 0.5, turboprop: 0.35, jet: 0.25, turboshaft: 0.5 }
 // Degrees of bank asked for per degree of track still to turn
 const BANK_GAIN = 2.5
 // Steepest turn back toward the centreline, and the bank to fly it

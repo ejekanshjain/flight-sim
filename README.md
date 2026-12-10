@@ -1,6 +1,6 @@
 # Flight Simulator
 
-A flight simulator that runs in your browser. Fly twelve real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, over nine islands with twelve airports.
+A flight simulator that runs in your browser. Fly fourteen real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, over nine islands with twelve airports.
 
 **Play it live: [flight-sim-ten-blue.vercel.app](https://flight-sim-ten-blue.vercel.app/)**
 
@@ -26,10 +26,12 @@ A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.ap
 | ------------------------- | -------------------- |
 | Cessna 172S Skyhawk       | Light trainer        |
 | P-51D Mustang             | Piston fighter       |
-| Airbus A320               | Narrow-body airliner |
+| ATR 72-600                | Regional turboprop   |
+| Airbus A321neo            | Narrow-body airliner |
 | Boeing 737 MAX 8          | Narrow-body airliner |
 | Boeing 787-9 Dreamliner   | Wide-body airliner   |
 | Airbus A350               | Wide-body airliner   |
+| Boeing 777-9              | Wide-body airliner   |
 | Concorde                  | Supersonic airliner  |
 | F-22 Raptor               | Air combat fighter   |
 | F-35A Lightning II        | Stealth fighter      |
@@ -66,8 +68,8 @@ The Career tab arranges the same 38 missions and the 7 spaceflights into ranks. 
 
 | Track      | Ranks                            | Aircraft                |
 | ---------- | -------------------------------- | ----------------------- |
-| Licences   | Private Pilot, Commercial Pilot  | Cessna, P-51, A320      |
-| Airline    | First Officer, Airline Captain   | 737, A320, 787          |
+| Licences   | Private Pilot, Commercial Pilot  | Cessna, P-51, A321neo   |
+| Airline    | First Officer, Airline Captain   | 737, A321neo, 787       |
 | Fighter    | Fighter Pilot, Strike Pilot, Ace | F-22, F-35              |
 | Bomber     | Bomber Pilot                     | B-2                     |
 | Helicopter | Rescue Pilot                     | Black Hawk              |

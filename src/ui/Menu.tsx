@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from 'react'
 import { canUse, game, useGame, WIND_SPEEDS, type WindLevel } from '../game/game'
 import { BUTTON_NAMES } from '../game/gamepad'
-import { type AircraftSpec, HANGAR } from '../sim/aircraft'
+import { type AircraftSpec, HANGAR, KNOT, stallSpeed } from '../sim/aircraft'
 import type { CrashReason } from '../sim/flight-sim'
 import { AIRPORTS, type Airport } from '../world/island'
 import { CareerPanel } from './Career'
@@ -102,7 +102,7 @@ const KEYBOARD_CONTROLS: ControlGroup[] = [
       [[',', '.'], 'Left or right brake, to turn tightly on the ground'],
       [['P'], 'Parking brake. Set it by a fuel truck at any airport to refuel'],
       [['L'], 'Landing lights'],
-      [['-'], 'Dump fuel to land lighter: 787, A350, Concorde, and F-35A'],
+      [['-'], 'Dump fuel to land lighter: 787, A350, 777-9, Concorde, and F-35A'],
       [['Tab'], 'B-2: open or close the bombsight'],
       [['Enter'], 'Fire a missile, or in the bombsight drop a bomb. Hold over a city for a string']
     ]
@@ -166,7 +166,7 @@ const PAD_CONTROLS: ControlGroup[] = [
       [['R'], 'Reverse thrust, on the ground or in the air'],
       [['B'], 'Open or close the airbrake'],
       [['L'], 'Landing lights'],
-      [['-'], 'Dump fuel to land lighter: 787, A350, Concorde, and F-35A'],
+      [['-'], 'Dump fuel to land lighter: 787, A350, 777-9, Concorde, and F-35A'],
       [['Tab'], 'B-2: open or close the bombsight'],
       [['1'], 'Start or stop engine 1. Once it is off and on fire, fire its extinguisher'],
       [['2'], 'The same for engine 2'],
@@ -610,7 +610,7 @@ export function Menu() {
   let summary = CRASH_REASONS[crash ?? 'terrain']
   if (status === 'menu') {
     summary =
-      'Twelve real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, nine islands, and twelve airports. Fly free, build a career, take on a mission, or dock with the space station.'
+      'Fourteen real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, nine islands, and twelve airports. Fly free, build a career, take on a mission, or dock with the space station.'
   } else if (status === 'paused') {
     summary = 'The aircraft holds its position until you resume.'
   } else if (status === 'finished' && result) {
@@ -733,7 +733,10 @@ export function Menu() {
                               ['Top speed', `${selected.stats.topSpeed} kt`],
                               selected.rotor
                                 ? ['Climb', `${selected.stats.climb.toLocaleString('en')} ft/min`]
-                                : ['Stall', `${selected.stats.stallSpeed} kt`],
+                                : [
+                                    'Stall',
+                                    `${Math.round(stallSpeed(selected, selected.mass, 1) / KNOT)} kt`
+                                  ],
                               selected.rotor
                                 ? ['Rotor', `${Math.round(selected.rotor.radius * 2)} m`]
                                 : ['Wingspan', `${Math.round(selected.wingSpan)} m`]

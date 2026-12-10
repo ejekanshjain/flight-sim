@@ -1,4 +1,4 @@
-import { type AircraftSpec, isGlider, KNOT, tailStrikePitch } from '../sim/aircraft'
+import { type AircraftSpec, isGlider, KNOT, stallSpeed, tailStrikePitch } from '../sim/aircraft'
 import type { Controls, FlightSim } from '../sim/flight-sim'
 import type { Approach } from '../world/approaches'
 import { heightAt } from '../world/island'
@@ -36,6 +36,10 @@ const AUTOPILOT_BANK = 0.44
 const LEVEL_CHANGE_MARGIN = 5
 // Fly-by-wire jets up to this mass in kg get the autopilot's full slow pitch correction
 const RESPONSE_MASS = 80_000
+// Pitch inertia per kg of mass and per m³ of wing area times chord, as on an A320 or 737.
+// A jet above it, such as a stretched body on the same wing, pitches slowly and gets less of
+// that correction.
+const RESPONSE_INERTIA = 0.12
 // Yaw damper rudder per radian of slip, and per radian-second of slip it builds up
 const YAW_DAMPER = 2
 const YAW_TRIM = 1
@@ -577,7 +581,7 @@ export class Pilot {
       return
     }
     // How hard the aircraft answers a full stick at this speed: roll rate, and extra g
-    const flow = Math.max(airspeed, spec.stats.stallSpeed * 0.4)
+    const flow = Math.max(airspeed, stallSpeed(spec, sim.mass, 0) * 0.4)
     const pressure = 0.5 * 1.225 * flow * flow * spec.wingArea
     const rollPower = ((spec.clAileron / -spec.clRollRate) * 2 * flow * rollReach) / spec.wingSpan
     const pitchPower =
@@ -595,9 +599,13 @@ export class Pilot {
     )
     const error = climb - sim.verticalSpeed
     // Ask for the extra g that closes the climb-rate error in about three seconds. A slow sum
-    // trims out what is left. Heavy fly-by-wire jets answer slowly and trim themselves, so
-    // for them the sum shrinks steeply with weight, or it swings them up and down.
-    const heavy = spec.flyByWire ? Math.min(1, RESPONSE_MASS / sim.mass) ** 4 : 1
+    // trims out what is left. Heavy fly-by-wire jets, and long ones that pitch slowly for
+    // their weight, answer slowly and trim themselves. For them the sum shrinks steeply, or it
+    // swings them up and down.
+    const sluggish = spec.inertiaPitch / (sim.mass * spec.wingArea * spec.chord)
+    const heavy = spec.flyByWire
+      ? Math.min(1, RESPONSE_MASS / sim.mass) ** 4 * Math.min(1, RESPONSE_INERTIA / sluggish) ** 2
+      : 1
     const trimRate = 0.015 * heavy
     this.climbTrim = clamp(this.climbTrim + error * trimRate * dt, -0.5, 0.5)
     const extraG = error / (3 * 9.81) + this.climbTrim
@@ -710,7 +718,7 @@ export class Pilot {
     const spec = sim.spec
     const target = this.autothrottle
     const airspeed = sim.indicatedAirspeed
-    const slowest = spec.stats.stallSpeed * KNOT * 1.1
+    const slowest = stallSpeed(spec, sim.mass, sim.flapPosition) * 1.1
     target.speed = Math.max(slowest, target.speed + lever * SPEED_RATE * dt)
     if (this.autopilot.on && this.autopilot.vertical === 'FLCH') {
       const up = this.autopilot.altitude > sim.position.y

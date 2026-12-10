@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { KNOT } from '../sim/aircraft'
 import { Sound } from './audio'
 
 // Bun has no Web Audio, so the flight starts without opening the sound
@@ -22,5 +23,5 @@ test('photo mode holds the flight still and it carries on from the same spot', (
   // One frame at cruise speed, not the two seconds spent in photo mode
   const moved = game.sim.position.distanceTo(position)
   expect(moved).toBeGreaterThan(0)
-  expect(moved).toBeLessThan(game.sim.spec.cruiseSpeed / 30)
+  expect(moved).toBeLessThan((game.sim.spec.airStartSpeed * KNOT) / 30)
 })

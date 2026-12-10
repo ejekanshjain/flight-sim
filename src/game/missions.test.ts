@@ -152,7 +152,7 @@ test('a pilot who only follows the coach passes the landing tutorial', () => {
 
 test('passengers forgive a brief steep bank but not a long one', () => {
   const mission = MISSIONS.find(candidate => candidate.id === 'morning-shuttle')
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
   if (!mission || !spec) throw new Error('Missing mission')
   const sim = new FlightSim(ISLAND_GROUND, spec)
   sim.placeInAir(0, 1500, 0, 0, 120)
@@ -245,10 +245,10 @@ test('a scripted B-2 crew passes every bombing mission with targets', () => {
   }
 })
 
-/** An A320 just above the sea, sinking at `sink` m/s with the gear up or down. */
+/** An A321neo just above the sea, sinking at `sink` m/s with the gear up or down. */
 function overSea(sink: number, gearDown: boolean) {
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
-  if (!spec) throw new Error('Missing a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
+  if (!spec) throw new Error('Missing a321')
   const sim = new FlightSim(ISLAND_GROUND, spec)
   // Open sea east of Coral Bay, the engine pods half a metre above the water
   sim.placeInAir(9000, 3.6, -4900, Math.PI / 2, 70)
@@ -270,8 +270,8 @@ test('a gentle touch on the sea with the gear up is a ditching that floats to a 
 })
 
 test('an engine fire goes out only once the engine is shut down', () => {
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
-  if (!spec) throw new Error('Missing a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
+  if (!spec) throw new Error('Missing a321')
   const sim = new FlightSim(ISLAND_GROUND, spec)
   sim.placeInAir(9000, 1500, -4900, Math.PI / 2, 110)
   sim.engines[0].fire = true
@@ -283,7 +283,7 @@ test('an engine fire goes out only once the engine is shut down', () => {
 
 test('a crew that puts out both fires and ditches gently passes Double Engine Fire', () => {
   const mission = MISSIONS.find(candidate => candidate.id === 'dual-fire')
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
   const start = mission?.start
   if (!mission || !spec || start?.kind !== 'air') throw new Error('Missing mission')
   const sim = new FlightSim(ISLAND_GROUND, spec)
@@ -328,19 +328,25 @@ test('a crew that puts out both fires and ditches gently passes Double Engine Fi
   expect(result).toMatchObject({ passed: true })
 })
 
-/** An A320 with the gear up just above Coral Bay's runway, sinking at `sink` m/s and banked. */
+/**
+ * An A321neo with the gear up and full flap just above Coral Bay's runway, at its approach
+ * speed, sinking at `sink` m/s and banked.
+ */
 function overRunway(sink: number, bank: number) {
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
   const runway = AIRPORTS.find(airport => airport.code === 'CBI')?.runways[0]
-  if (!spec || !runway) throw new Error('Missing a320 or runway')
+  if (!spec || !runway) throw new Error('Missing a321 or runway')
   const sim = new FlightSim(ISLAND_GROUND, spec)
   const { x, z } = fromStrip(runway, -runway.length / 2 + 400, 0)
   // The lowest part of the underside half a metre above the runway
   const belly = Math.max(...spec.hullPoints.map(point => (point.underside ? -point.position.y : 0)))
-  sim.placeInAir(x, heightAt(x, z) + belly + 0.5, z, (runway.heading * Math.PI) / 180, 70)
+  const speed = spec.approachSpeed * KNOT
+  sim.placeInAir(x, heightAt(x, z) + belly + 0.5, z, (runway.heading * Math.PI) / 180, speed)
   sim.orientation.multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), -bank))
   sim.velocity.y = -sink
-  const controls = { ...new Pilot().controls, throttle: 0, gearDown: false }
+  sim.flapPosition = 1
+  const flapNotch = spec.flapLabels.length - 1
+  const controls = { ...new Pilot().controls, throttle: 0, gearDown: false, flapNotch }
   for (let time = 0; time < 40 && !sim.crash; time += STEP) sim.step(STEP, controls, CALM)
   return sim
 }
@@ -918,7 +924,7 @@ test('a pilot who lands to rearm between waves shoots down all three in Ace in a
 
 test('a crew on the autopilot who adds full power at the WINDSHEAR call passes Storm Approach', () => {
   const mission = MISSIONS.find(candidate => candidate.id === 'storm-approach')
-  const spec = HANGAR.find(candidate => candidate.id === 'a320')
+  const spec = HANGAR.find(candidate => candidate.id === 'a321')
   const start = mission?.start
   const approach = APPROACHES.find(candidate => candidate.id === mission?.approach)
   if (!mission || !spec || start?.kind !== 'approach' || !approach)

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Vector3 } from 'three'
 import { Pilot } from '../game/pilot'
-import { type AircraftSpec, HANGAR, isGlider, KNOT, speedOfSound } from './aircraft'
+import { type AircraftSpec, HANGAR, isGlider, KNOT, speedOfSound, stallSpeed } from './aircraft'
 import { type Controls, FlightSim, type Ground } from './flight-sim'
 
 const STEP = 1 / 120
@@ -9,7 +9,7 @@ const CALM = new Vector3()
 const FLAT: Ground = { heightAt: () => 0.01, surfaceAt: () => 'runway' }
 const find = (id: string) => HANGAR.find(spec => spec.id === id) as AircraftSpec
 const CESSNA = find('c172')
-const A320 = find('a320')
+const A321 = find('a321')
 const F22 = find('f22')
 /** Big jets with airliner instruments: the airliners and the bomber. */
 const airliner = (spec: AircraftSpec) => spec.panel === 'glass'
@@ -50,7 +50,7 @@ function parked(spec: AircraftSpec) {
   return sim
 }
 
-function flying(spec: AircraftSpec, altitude: number, speed = spec.cruiseSpeed) {
+function flying(spec: AircraftSpec, altitude: number, speed = spec.airStartSpeed * KNOT) {
   const sim = new FlightSim(FLAT, spec)
   sim.placeInAir(0, altitude, 0, 0, speed)
   return sim
@@ -261,7 +261,7 @@ test('the fighters stop on the shortest strip, from approach speed with brakes a
 })
 
 test('an airliner stops by itself after touchdown: spoilers up, brakes on', () => {
-  const sim = parked(A320)
+  const sim = parked(A321)
   sim.velocity.set(0, 0, -70)
   const c = controls()
   run(sim, c, 3)
@@ -273,15 +273,20 @@ test('an airliner stops by itself after touchdown: spoilers up, brakes on', () =
   expect(-sim.position.z).toBeLessThan(1500)
 })
 
-test('reverse thrust backs the aircraft up on the ground and slows it in the air', () => {
-  const sim = parked(CESSNA)
-  run(sim, controls({ throttle: 0.8, reverse: true }), 8)
+test('reverse thrust backs a jet up on the ground and slows it in the air', () => {
+  const sim = parked(A321)
+  run(sim, controls({ throttle: 0.8, reverse: true }), 15)
   expect(sim.crash).toBeNull()
   // The nose points along -Z, so moving backward increases Z
   expect(sim.position.z).toBeGreaterThan(5)
 
+  // A fixed-pitch propeller has no reverse
+  const cessna = parked(CESSNA)
+  run(cessna, controls({ throttle: 0.8, reverse: true }), 8)
+  expect(cessna.position.z).toBeLessThan(0)
+
   const speedAfter = (reverse: boolean) => {
-    const airborne = flying(A320, 2000)
+    const airborne = flying(A321, 2000)
     const c = controls({ throttle: 0.8, reverse, gearDown: false })
     run(airborne, c, 10, () => holdAltitude(airborne, c, 2000))
     expect(airborne.reversePosition).toBe(reverse ? 1 : 0)
@@ -291,7 +296,7 @@ test('reverse thrust backs the aircraft up on the ground and slows it in the air
 })
 
 test('each engine switches on and off by itself, and a dead engine yaws the nose toward it', () => {
-  const sim = flying(A320, 2000)
+  const sim = flying(A321, 2000)
   const c = controls({ throttle: 1, gearDown: false, engineSwitches: [false, true] })
   run(sim, c, 6, () => holdAltitude(sim, c, 2000))
   expect(sim.engines.map(engine => engine.running)).toEqual([false, true])
@@ -299,21 +304,21 @@ test('each engine switches on and off by itself, and a dead engine yaws the nose
   expect(Math.sin(sim.heading)).toBeLessThan(-0.02)
 
   c.engineSwitches[0] = true
-  run(sim, c, A320.starterSeconds + 1)
+  run(sim, c, A321.starterSeconds + 1)
   expect(sim.enginesRunning).toBe(2)
 })
 
 test('engines start only with the battery and the fuel pumps on', () => {
-  const sim = new FlightSim(FLAT, A320)
+  const sim = new FlightSim(FLAT, A321)
   sim.placeOnGround(0, 0, 0)
   const c = controls({ parkingBrake: true, battery: false, fuelPumps: false })
-  run(sim, c, A320.starterSeconds * 3)
+  run(sim, c, A321.starterSeconds * 3)
   expect(sim.enginesRunning).toBe(0)
   c.battery = true
-  run(sim, c, A320.starterSeconds * 3)
+  run(sim, c, A321.starterSeconds * 3)
   expect(sim.enginesRunning).toBe(0)
   c.fuelPumps = true
-  run(sim, c, A320.starterSeconds * 3)
+  run(sim, c, A321.starterSeconds * 3)
   expect(sim.enginesRunning).toBe(2)
   // Running engines keep the power on without the battery
   c.battery = false
@@ -322,7 +327,7 @@ test('engines start only with the battery and the fuel pumps on', () => {
 })
 
 test('full flaps at cruise speed jam the flaps where they are', () => {
-  const sim = flying(A320, 2000)
+  const sim = flying(A321, 2000)
   const c = controls({ throttle: 0.7, gearDown: false, flapNotch: 4 })
   run(sim, c, 15, () => holdAltitude(sim, c, 2000))
   expect(sim.flapsJammed).toBe(true)
@@ -395,7 +400,7 @@ test('diving far past the red line breaks the aircraft up', () => {
   expect(sim.crash).toBe('overspeed')
 })
 
-test.each([CESSNA, A320])('$name lands from a flared approach and stops', spec => {
+test.each([CESSNA, A321])('$name lands from a flared approach and stops', spec => {
   const approach = spec.approachSpeed * KNOT
   const sim = flying(spec, 60, approach)
   sim.gearPosition = 1
@@ -449,8 +454,8 @@ test('fuel has weight, and dumping lightens an A350 down to landing fuel', () =>
   expect(sim.mass).toBeLessThan(heavy - sim.spec.fuelCapacity * 0.55)
 })
 
-test('an A320 cannot dump fuel', () => {
-  const sim = flying(A320, 3000)
+test('an A321 cannot dump fuel', () => {
+  const sim = flying(A321, 3000)
   const before = sim.fuel
   const c = controls({ throttle: 0.5, fuelDump: true })
   run(sim, c, 30, () => holdAltitude(sim, c, 3000))
@@ -466,7 +471,16 @@ test('a few seconds past the red line strain the airframe without breaking it', 
   expect(sim.crash).toBeNull()
 })
 
-test('the P-51 tops out near 355 mph at sea level and stalls near 87 kt', () => {
+// Real airliners fly the approach at about 1.3 times the landing stall speed
+test.each(
+  HANGAR.filter(spec => airliner(spec) && spec.flapName === 'Flaps' && spec.flapLabels.length > 1)
+)('the $name approach speed is 1.25 to 1.35 times the stall speed its wing gives', spec => {
+  const stall = stallSpeed(spec, spec.mass, 1) / KNOT
+  expect(spec.approachSpeed / stall).toBeGreaterThan(1.25)
+  expect(spec.approachSpeed / stall).toBeLessThan(1.35)
+})
+
+test('the P-51 tops out near 355 mph at sea level and stalls near 84 kt at 3,660 kg', () => {
   const p51 = find('p51')
   const fast = flying(p51, 300)
   const full = controls({ throttle: 1, gearDown: false })
@@ -474,7 +488,7 @@ test('the P-51 tops out near 355 mph at sea level and stalls near 87 kt', () => 
   expect(fast.trueAirspeed / 0.44704).toBeGreaterThan(340)
   expect(fast.trueAirspeed / 0.44704).toBeLessThan(370)
 
-  const slow = flying(p51, 1500, 80)
+  const slow = flying(p51, 1500, 60)
   const idle = controls({ gearDown: false })
   let stallSpeed = 0
   run(slow, idle, 60, () => {
@@ -482,8 +496,9 @@ test('the P-51 tops out near 355 mph at sea level and stalls near 87 kt', () => 
     holdAltitude(slow, idle, 1500, 0.4)
     if (slow.stall > 0.5) stallSpeed = slow.indicatedAirspeed
   })
-  expect(stallSpeed / KNOT).toBeGreaterThan(82)
-  expect(stallSpeed / KNOT).toBeLessThan(95)
+  // The manual's 102 mph at 9,000 lb, at this lighter weight
+  expect(stallSpeed / KNOT).toBeGreaterThan(78)
+  expect(stallSpeed / KNOT).toBeLessThan(88)
 })
 
 test('the P-51 takeoff roll needs right rudder against the propeller', () => {

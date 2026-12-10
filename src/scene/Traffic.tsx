@@ -31,6 +31,7 @@ function buildAirliner(craft: OtherAircraft) {
     panel.rotation.z = wing.dihedral * sign
     add(new Mesh(geometry, paint), panel)
     add(new Mesh(parts.flaps[side], paint), panel)
+    add(new Mesh(parts.tips[side], paint), panel)
     aircraft.add(panel)
     for (const [x, z] of shape.engines) {
       const nacelle = add(

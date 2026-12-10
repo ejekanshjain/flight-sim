@@ -135,13 +135,13 @@ export class Traffic {
       'CVY'
     ].map(at)
     const routes: [string, string, Airport, Strip, Airport, Strip][] = [
-      ['a320', '#b3261e', coral, coral.runways[1], azure, azure.runways[0]],
+      ['a321', '#b3261e', coral, coral.runways[1], azure, azure.runways[0]],
       ['b737', '#e08a1c', azure, azure.runways[0], ridge, ridge.runways[0]],
-      ['a320', '#2f7d4f', coral, coral.runways[1], skerry, skerry.runways[0]],
+      ['a321', '#2f7d4f', coral, coral.runways[1], skerry, skerry.runways[0]],
       ['b737', '#5a3d8a', east, east.runways[0], coral, coral.runways[0]],
-      ['a320', '#1c7a8a', north, north.runways[0], azure, azure.runways[0]],
+      ['a321', '#1c7a8a', north, north.runways[0], azure, azure.runways[0]],
       ['b737', '#8a1c5a', east, east.runways[0], cape, cape.runways[0]],
-      ['a320', '#c2a01e', north, north.runways[0], east, east.runways[0]]
+      ['a321', '#c2a01e', north, north.runways[0], east, east.runways[0]]
     ]
     routes.forEach(([id, accent, from, fromRunway, to, toRunway], i) => {
       const gear = gearHeightOf(id)
@@ -162,7 +162,7 @@ export class Traffic {
       const middle = Math.floor(airport.gates.length / 2)
       airport.gates.forEach((stand, index) => {
         if (Math.abs(index - middle) < 2 || (index + airport.gates.length) % 3 === 1) return
-        const id = index % 2 ? 'b737' : 'a320'
+        const id = index % 2 ? 'b737' : 'a321'
         const craft = this.craft(id, liveries[(index + this.parked.length) % liveries.length])
         craft.position.set(stand.x, airport.elevation + craft.gearHeight, stand.z)
         craft.orientation.setFromAxisAngle(UP, -stand.heading)

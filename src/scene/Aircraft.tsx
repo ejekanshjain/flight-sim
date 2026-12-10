@@ -978,7 +978,7 @@ function fuselageGeometry(shape: AirlinerShape) {
   return { nose: section(0, split), body: section(split, stations) }
 }
 
-/** Paints the fuselage: belly, cabin windows on each deck, cockpit windows, and a cheat line. */
+/** Paints the fuselage: belly, a row of cabin windows, cockpit windows, and a cheat line. */
 function liveryTexture(shape: AirlinerShape) {
   const canvas = document.createElement('canvas')
   canvas.width = 2048
@@ -996,13 +996,11 @@ function liveryTexture(shape: AirlinerShape) {
   ctx.fillStyle = shape.accent
   for (const side of [0.215, 0.785]) ctx.fillRect(width * 0.05, row(side) - 2, width * 0.84, 4)
   ctx.fillStyle = '#1b2530'
-  const decks = shape.decks === 2 ? [0.262, 0.345] : [0.285]
   const pitch = (0.52 / (shape.tailZ - shape.noseZ)) * width
-  for (const deck of decks) {
-    for (const around of [deck, 1 - deck]) {
-      for (let x = width * 0.13; x < width * 0.83; x += pitch) {
-        ctx.fillRect(x, row(around) - 3, pitch * 0.45, 6)
-      }
+  // Cabin windows along each side
+  for (const around of [0.285, 0.715]) {
+    for (let x = width * 0.13; x < width * 0.83; x += pitch) {
+      ctx.fillRect(x, row(around) - 3, pitch * 0.45, 6)
     }
   }
   // Cockpit windows wrap the top of the nose
@@ -1019,12 +1017,29 @@ function liveryTexture(shape: AirlinerShape) {
 export function airlinerParts(shape: AirlinerShape) {
   const { wing, radius } = shape
   const rootX = radius * 0.85
+  // The trailing edge kinks a third of the way out, where the inboard flap ends
+  const kink: [number, number] = [
+    rootX + (wing.halfSpan - rootX) * 0.32,
+    wing.rootZ + wing.rootChord * 0.78
+  ]
+  // Wingtips that fold hinge this far from the centreline; others end at the tip
+  const hinge = wing.halfSpan - (wing.fold ?? 0)
+  const leadingAt = (x: number) =>
+    wing.rootZ + ((wing.tipZ - wing.rootZ) * (x - rootX)) / (wing.halfSpan - rootX)
+  const trailingAt = (x: number) =>
+    kink[1] + ((wing.tipZ + wing.tipChord - kink[1]) * (x - kink[0])) / (wing.halfSpan - kink[0])
   const outline: Outline = [
     [rootX, wing.rootZ],
+    [hinge, leadingAt(hinge)],
+    [hinge, trailingAt(hinge)],
+    kink,
+    [rootX, wing.rootZ + wing.rootChord]
+  ]
+  const tip: Outline = [
+    [hinge, leadingAt(hinge)],
     [wing.halfSpan, wing.tipZ],
     [wing.halfSpan, wing.tipZ + wing.tipChord],
-    [rootX + (wing.halfSpan - rootX) * 0.32, wing.rootZ + wing.rootChord * 0.78],
-    [rootX, wing.rootZ + wing.rootChord]
+    [hinge, trailingAt(hinge)]
   ]
   // Trailing-edge panels: flaps inboard, spoilers ahead of them
   const trailing = (from: number, to: number, chord: number, back: number): Outline => {
@@ -1068,6 +1083,11 @@ export function airlinerParts(shape: AirlinerShape) {
       metalness: 0.1
     }),
     wings: [plateGeometry(mirrored(outline), thick), plateGeometry(outline, thick)],
+    tips: [plateGeometry(mirrored(tip), thick * 0.7), plateGeometry(tip, thick * 0.7)],
+    hinge,
+    // Where a T-tail's tailplane sits: the leading edge at the top of the fin
+    finTipZ: finZ + shape.finHeight * 0.72,
+    stabRootZ: stabZ,
     flaps: [plateGeometry(mirrored(flap), thick * 0.5), plateGeometry(flap, thick * 0.5)],
     spoilers: [plateGeometry(mirrored(spoiler), thick * 0.2), plateGeometry(spoiler, thick * 0.2)],
     stabs: [plateGeometry(mirrored(stab), thick * 0.5), plateGeometry(stab, thick * 0.5)],
@@ -1080,17 +1100,42 @@ export function airlinerParts(shape: AirlinerShape) {
 const wheelSpots = (axles: number) =>
   Array.from({ length: axles * 2 }, (_, i): [number, number] => [i % 2 ? 1 : -1, Math.floor(i / 2)])
 
-/** Jet airliner sized from its specification: one or two decks, two or four engines. */
+// Propeller speed in rpm at 100%, and the share of it a turboprop holds on the ground
+const TURBOPROP_RPM = 1200
+const GROUND_PROP_SPEED = 0.71
+// Folding wingtips: radians they lift to, the ground speed in m/s below which they fold,
+// and how much of their travel they cover each second
+const TIP_FOLD = 1.45
+const TIP_FOLD_SPEED = 10
+const TIP_FOLD_RATE = 0.25
+
+/**
+ * Airliner sized from its specification: two engines with fans or propellers, a low or high
+ * wing, and a tailplane on the fuselage or on top of the fin.
+ */
 function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerShape }) {
   const airframe = useAirframe(spec, shape.paint, shape.accent)
   const { paint } = airframe
-  const { wing, radius } = shape
+  const { wing, radius, props } = shape
   const top = radius * shape.tall
   const length = shape.tailZ - shape.noseZ
   const tailLift = radius * 0.75
+  const highWing = wing.y > 0
 
   const built = useMemo(() => airlinerParts(shape), [shape])
   useDisposal(built)
+  const disc = useMemo(
+    () =>
+      new MeshStandardMaterial({
+        color: '#cfd4d8',
+        transparent: true,
+        opacity: 0.14,
+        side: DoubleSide,
+        depthWrite: false
+      }),
+    []
+  )
+  useDisposal(disc)
 
   const flaps = useRef<(Group | null)[]>([])
   const spoilers = useRef<(Group | null)[]>([])
@@ -1099,8 +1144,13 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
   const beacon = useRef<Group>(null)
   const strobes = useRef<(Group | null)[]>([])
   const lamps = useRef<(Group | null)[]>([])
+  const tips = useRef<(Group | null)[]>([])
+  const propellers = useRef<(Group | null)[]>([])
+  const blades = useRef<(Group | null)[]>([])
+  const blurs = useRef<(Group | null)[]>([])
+  const fold = useRef(1)
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock }, delta) => {
     const { sim, pilot, wreck } = game
     const blink = clock.elapsedTime % 1.2
     if (beacon.current) beacon.current.visible = !wreck.active && clock.elapsedTime % 1 < 0.12
@@ -1123,13 +1173,41 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         spoiler.position.y = built.thick * 0.6 + sim.speedBrakePosition * built.thick * 1.4
     }
     if (stabs.current) stabs.current.rotation.x = -pilot.controls.pitch * 0.12
-    // Gear legs swing sideways into the wing roots, the nose leg forward
+    // Gear legs swing sideways into the wing roots or the fuselage, the nose leg forward
     const retract = (1 - sim.gearPosition) * QUARTER_TURN
     gear.current.forEach((leg, i) => {
       if (!leg) return
       leg.visible = sim.gearPosition > 0.03
       if (i === 0) leg.rotation.x = retract
       else leg.rotation.z = i % 2 ? retract : -retract
+    })
+    // Folding wingtips stay up while taxiing slowly and come down for takeoff power
+    if (wing.fold) {
+      const folded =
+        sim.onGround && sim.groundSpeed < TIP_FOLD_SPEED && pilot.controls.throttle < 0.5
+      const step = TIP_FOLD_RATE * delta
+      fold.current = Math.min(1, Math.max(0, fold.current + (folded ? step : -step)))
+      tips.current.forEach((tip, side) => {
+        if (tip) tip.rotation.z = fold.current * TIP_FOLD * (side === 1 ? 1 : -1)
+      })
+    }
+    // Turboprops hold their propeller speed: slower on the ground, full speed in flight
+    const flying = game.getState().status === 'flying'
+    propellers.current.forEach((propeller, i) => {
+      const engine = sim.engines[i]
+      if (!propeller || !engine) return
+      const share = sim.onGround ? GROUND_PROP_SPEED : 1
+      const rpm = !flying
+        ? 0
+        : engine.running
+          ? TURBOPROP_RPM * share
+          : Math.min(TURBOPROP_RPM * 0.3, sim.indicatedAirspeed * 4)
+      // Both propellers turn clockwise seen from behind, as on the ATR
+      propeller.rotation.z -= (rpm / 60) * Math.PI * 2 * delta
+      const bladesShown = blades.current[i]
+      const blur = blurs.current[i]
+      if (bladesShown) bladesShown.visible = rpm < 500
+      if (blur) blur.visible = rpm > 250
     })
   })
 
@@ -1158,11 +1236,141 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
       </group>
     )
   }
-  const trucks = spec.mass > 300_000 ? 3 : spec.mass > 120_000 ? 2 : 1
+  // A high wing's main gear folds into fairings on the lower fuselage
+  const mainMount = highWing ? -radius * 0.55 : wing.y - built.thick
+
+  /** Propeller on the front of a nacelle: a spinner, blades, and a blurred disc. */
+  const propeller = (index: number) =>
+    props && (
+      <group
+        ref={group => {
+          propellers.current[index] = group
+        }}
+        position={[0, 0, -0.35]}
+      >
+        <mesh castShadow material={paint.body} rotation-x={-QUARTER_TURN}>
+          <coneGeometry args={[shape.engineRadius * 0.55, 1.1, 16]} />
+        </mesh>
+        <group
+          ref={group => {
+            blades.current[index] = group
+          }}
+        >
+          {/* Each blade reaches from the hub to its tip */}
+          {Array.from(
+            { length: props.blades },
+            (_, blade) => (blade / props.blades) * Math.PI * 2
+          ).map(angle => (
+            <group key={angle} rotation-z={angle}>
+              <mesh castShadow material={paint.dark} position={[0, props.radius / 2, 0]}>
+                <boxGeometry args={[0.24, props.radius, 0.05]} />
+              </mesh>
+            </group>
+          ))}
+        </group>
+        <group
+          ref={group => {
+            blurs.current[index] = group
+          }}
+        >
+          <mesh material={disc}>
+            <circleGeometry args={[props.radius, 32]} />
+          </mesh>
+        </group>
+      </group>
+    )
+
+  /** Engine nacelle at (x, z) on one side: a fan with a pylon, or a propeller nacelle. */
+  const nacelle = (x: number, z: number, sign: number, index: number) => {
+    const wingUnder = wing.y + x * Math.sin(wing.dihedral) - built.thick
+    if (props) {
+      // A slim nacelle hangs under the high wing and runs back past its trailing edge
+      return (
+        <group key={x} position={[x * sign, shape.engineY, z]}>
+          {propeller(index)}
+          <mesh
+            castShadow
+            material={paint.body}
+            position={[0, 0, shape.engineLength / 2]}
+            rotation-x={QUARTER_TURN}
+          >
+            <cylinderGeometry
+              args={[shape.engineRadius * 0.45, shape.engineRadius, shape.engineLength, 20]}
+            />
+          </mesh>
+          <mesh
+            castShadow
+            material={paint.body}
+            position={[0, (wingUnder - shape.engineY) / 2, shape.engineLength * 0.45]}
+          >
+            <boxGeometry
+              args={[
+                shape.engineRadius * 1.4,
+                Math.max(0.2, wingUnder - shape.engineY),
+                shape.engineLength * 0.6
+              ]}
+            />
+          </mesh>
+        </group>
+      )
+    }
+    return (
+      <group key={x} position={[x * sign, shape.engineY, z]}>
+        <mesh
+          castShadow
+          material={paint.body}
+          position={[0, 0, shape.engineLength / 2]}
+          rotation-x={QUARTER_TURN}
+        >
+          <cylinderGeometry
+            args={[shape.engineRadius * 0.7, shape.engineRadius, shape.engineLength, 28, 1, true]}
+          />
+        </mesh>
+        <mesh material={paint.accent} position={[0, 0, 0.15]} rotation-x={QUARTER_TURN}>
+          <cylinderGeometry
+            args={[shape.engineRadius * 1.02, shape.engineRadius * 0.96, 0.3, 28, 1, true]}
+          />
+        </mesh>
+        <mesh
+          material={paint.dark}
+          position={[0, 0, shape.engineLength * 0.12]}
+          rotation-y={Math.PI}
+        >
+          <circleGeometry args={[shape.engineRadius * 0.97, 28]} />
+        </mesh>
+        <mesh
+          material={paint.dark}
+          position={[0, 0, shape.engineLength * 1.02]}
+          rotation-x={QUARTER_TURN}
+        >
+          <coneGeometry args={[shape.engineRadius * 0.45, shape.engineLength * 0.45, 16]} />
+        </mesh>
+        {/* Pylon up to the wing */}
+        <mesh
+          castShadow
+          material={paint.body}
+          position={[
+            0,
+            (wingUnder - shape.engineY + shape.engineRadius) / 2,
+            shape.engineLength * 0.65
+          ]}
+        >
+          <boxGeometry
+            args={[
+              0.3,
+              Math.max(0.2, wingUnder - shape.engineY - shape.engineRadius * 0.6),
+              shape.engineLength * 0.9
+            ]}
+          />
+        </mesh>
+      </group>
+    )
+  }
 
   const wingPart = (side: 0 | 1) => {
     const sign = side === 1 ? 1 : -1
     const tipSize = wing.tipChord
+    const count = shape.engines.length
     return (
       <>
         <group position={[0, wing.y, 0]} rotation-z={wing.dihedral * sign}>
@@ -1181,103 +1389,67 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
           >
             <mesh material={paint.accent} geometry={built.spoilers[side]} />
           </group>
-          {/* Wingtip device: blended sharklet, split scimitar, or a fence above and below */}
-          {wing.tip !== 'raked' && (
-            <mesh
-              castShadow
-              material={paint.accent}
-              position={[
-                wing.halfSpan * sign,
-                wing.tip === 'sharklet' ? tipSize * 0.6 : 0,
-                wing.tipZ + tipSize * 0.7
-              ]}
-              rotation-z={wing.tip === 'sharklet' ? -0.25 * sign : 0}
-            >
-              <boxGeometry
-                args={[0.12, tipSize * (wing.tip === 'sharklet' ? 1.3 : 1.6), tipSize * 0.75]}
-              />
-            </mesh>
-          )}
-          <mesh
-            material={side === 1 ? paint.green : paint.red}
-            position={[wing.halfSpan * sign, 0, wing.tipZ]}
-          >
-            <sphereGeometry args={[0.16, 8, 6]} />
-          </mesh>
+          {/* The outer wing turns about its hinge when the tips fold */}
           <group
             ref={group => {
-              strobes.current[side] = group
+              tips.current[side] = group
             }}
-            position={[wing.halfSpan * sign, 0, wing.tipZ + tipSize]}
+            position={[built.hinge * sign, 0, 0]}
           >
-            <mesh>
-              <sphereGeometry args={[0.2, 8, 6]} />
-              <meshBasicMaterial color="#ffffff" toneMapped={false} />
-            </mesh>
+            <group position={[-built.hinge * sign, 0, 0]}>
+              <mesh castShadow material={paint.body} geometry={built.tips[side]} />
+              {/* Wingtip device: a blended sharklet, or a split scimitar above and below */}
+              {wing.tip !== 'raked' && wing.tip !== 'plain' && (
+                <mesh
+                  castShadow
+                  material={paint.accent}
+                  position={[
+                    wing.halfSpan * sign,
+                    wing.tip === 'sharklet' ? tipSize * 0.6 : 0,
+                    wing.tipZ + tipSize * 0.7
+                  ]}
+                  rotation-z={wing.tip === 'sharklet' ? -0.25 * sign : 0}
+                >
+                  <boxGeometry
+                    args={[0.12, tipSize * (wing.tip === 'sharklet' ? 1.3 : 1.6), tipSize * 0.75]}
+                  />
+                </mesh>
+              )}
+              <mesh
+                material={side === 1 ? paint.green : paint.red}
+                position={[wing.halfSpan * sign, 0, wing.tipZ]}
+              >
+                <sphereGeometry args={[0.16, 8, 6]} />
+              </mesh>
+              <group
+                ref={group => {
+                  strobes.current[side] = group
+                }}
+                position={[wing.halfSpan * sign, 0, wing.tipZ + tipSize]}
+              >
+                <mesh>
+                  <sphereGeometry args={[0.2, 8, 6]} />
+                  <meshBasicMaterial color="#ffffff" toneMapped={false} />
+                </mesh>
+              </group>
+            </group>
           </group>
         </group>
-        {shape.engines.map(([x, z]) => {
-          const wingUnder = wing.y + x * Math.sin(wing.dihedral) - built.thick
-          return (
-            <group key={x} position={[x * sign, shape.engineY, z]}>
-              <mesh
-                castShadow
-                material={paint.body}
-                position={[0, 0, shape.engineLength / 2]}
-                rotation-x={QUARTER_TURN}
-              >
-                <cylinderGeometry
-                  args={[
-                    shape.engineRadius * 0.7,
-                    shape.engineRadius,
-                    shape.engineLength,
-                    28,
-                    1,
-                    true
-                  ]}
-                />
-              </mesh>
-              <mesh material={paint.accent} position={[0, 0, 0.15]} rotation-x={QUARTER_TURN}>
-                <cylinderGeometry
-                  args={[shape.engineRadius * 1.02, shape.engineRadius * 0.96, 0.3, 28, 1, true]}
-                />
-              </mesh>
-              <mesh
-                material={paint.dark}
-                position={[0, 0, shape.engineLength * 0.12]}
-                rotation-y={Math.PI}
-              >
-                <circleGeometry args={[shape.engineRadius * 0.97, 28]} />
-              </mesh>
-              <mesh
-                material={paint.dark}
-                position={[0, 0, shape.engineLength * 1.02]}
-                rotation-x={QUARTER_TURN}
-              >
-                <coneGeometry args={[shape.engineRadius * 0.45, shape.engineLength * 0.45, 16]} />
-              </mesh>
-              {/* Pylon up to the wing */}
-              <mesh
-                castShadow
-                material={paint.body}
-                position={[
-                  0,
-                  (wingUnder - shape.engineY + shape.engineRadius) / 2,
-                  shape.engineLength * 0.65
-                ]}
-              >
-                <boxGeometry
-                  args={[
-                    0.3,
-                    Math.max(0.2, wingUnder - shape.engineY - shape.engineRadius * 0.6),
-                    shape.engineLength * 0.9
-                  ]}
-                />
-              </mesh>
-            </group>
-          )
-        })}
-        {leg(side + 1, side === 1 ? rightMain : leftMain, trucks, wing.y - built.thick)}
+        {/* Engines are numbered from the left wingtip, matching the flight model */}
+        {shape.engines.map(([x, z], k) =>
+          nacelle(x, z, sign, side === 1 ? count + k : count - 1 - k)
+        )}
+        {leg(side + 1, side === 1 ? rightMain : leftMain, shape.mainAxles, mainMount)}
+        {highWing && (
+          <mesh
+            castShadow
+            material={paint.body}
+            position={[radius * 0.78 * sign, -radius * 0.62, (side === 1 ? rightMain : leftMain).z]}
+            scale={[radius * 0.32, radius * 0.38, radius * 1.6]}
+          >
+            <sphereGeometry args={[1, 16, 10]} />
+          </mesh>
+        )}
         <group
           ref={group => {
             lamps.current[side] = group
@@ -1292,6 +1464,12 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
       </>
     )
   }
+
+  // The fin's root and tip, and where the tailplane pivots: on the fuselage or the fin top
+  const finY = top * 0.7 + tailLift * 0.5
+  const pivotZ = shape.tailZ - length * 0.07
+  const stabY = shape.tTail ? finY + shape.finHeight : tailLift * 0.55
+  const stabShift = shape.tTail ? built.finTipZ - built.stabRootZ : 0
 
   return (
     <group ref={airframe.root}>
@@ -1314,18 +1492,13 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         {wingPart(1)}
       </Part>
       <Part airframe={airframe} name="tail">
-        <group ref={stabs} position={[0, tailLift * 0.55, shape.tailZ - length * 0.07]}>
-          <group position={[0, 0, -(shape.tailZ - length * 0.07)]}>
+        <group ref={stabs} position={[0, stabY, pivotZ + stabShift]}>
+          <group position={[0, 0, -pivotZ]}>
             <mesh castShadow material={paint.body} geometry={built.stabs[0]} />
             <mesh castShadow material={paint.body} geometry={built.stabs[1]} />
           </group>
         </group>
-        <mesh
-          castShadow
-          material={paint.accent}
-          geometry={built.fin}
-          position={[0, top * 0.7 + tailLift * 0.5, 0]}
-        />
+        <mesh castShadow material={paint.accent} geometry={built.fin} position={[0, finY, 0]} />
       </Part>
     </group>
   )
