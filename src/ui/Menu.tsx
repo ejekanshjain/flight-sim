@@ -91,8 +91,8 @@ const KEYBOARD_CONTROLS: ControlGroup[] = [
       [['O'], 'Battery: electrical power on or off'],
       [['U'], 'Fuel pumps on or off'],
       [['I'], 'Start or stop all engines'],
-      [['1–4'], 'Start or stop one engine, numbered from the left wing'],
-      [['Shift'], "With 1–4: fire that engine's extinguisher, once it is shut down"],
+      [['1–6'], 'Start or stop one engine, numbered from the left wing'],
+      [['Shift'], "With 1–6: fire that engine's extinguisher, once it is shut down"],
       [['W', 'S'], 'Throttle up, throttle down'],
       [['F', 'V'], 'Flaps down a notch, up a notch'],
       [['G'], 'Raise or lower the landing gear'],
@@ -610,7 +610,7 @@ export function Menu() {
   let summary = CRASH_REASONS[crash ?? 'terrain']
   if (status === 'menu') {
     summary =
-      'Fifteen real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, nine islands, and twelve airports. Fly free, build a career, take on a mission, or dock with the space station.'
+      'Sixteen real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, nine islands, and twelve airports. Fly free, build a career, take on a mission, or dock with the space station.'
   } else if (status === 'paused') {
     summary = 'The aircraft holds its position until you resume.'
   } else if (status === 'finished' && result) {

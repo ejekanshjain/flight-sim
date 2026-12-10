@@ -1,6 +1,6 @@
 # Flight Simulator
 
-A flight simulator that runs in your browser. Fly fifteen real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, over nine islands with twelve airports.
+A flight simulator that runs in your browser. Fly sixteen real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, over nine islands with twelve airports.
 
 **Play it live: [flight-sim-ten-blue.vercel.app](https://flight-sim-ten-blue.vercel.app/)**
 
@@ -22,23 +22,24 @@ A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.ap
 
 ## The Aircraft
 
-| Aircraft                  | Kind                 |
-| ------------------------- | -------------------- |
-| Cessna 172S Skyhawk       | Light trainer        |
-| P-51D Mustang             | Piston fighter       |
-| ATR 72-600                | Regional turboprop   |
-| Airbus A321neo            | Narrow-body airliner |
-| Boeing 737 MAX 8          | Narrow-body airliner |
-| Boeing 787-9 Dreamliner   | Wide-body airliner   |
-| Airbus A350               | Wide-body airliner   |
-| Boeing 777-9              | Wide-body airliner   |
-| Airbus BelugaXL           | Oversize freighter   |
-| Concorde                  | Supersonic airliner  |
-| F-22 Raptor               | Air combat fighter   |
-| F-35A Lightning II        | Stealth fighter      |
-| B-2 Spirit                | Stealth bomber       |
-| Space Shuttle Orbiter     | Unpowered glider     |
-| Sikorsky UH-60 Black Hawk | Helicopter           |
+| Aircraft                  | Kind                  |
+| ------------------------- | --------------------- |
+| Cessna 172S Skyhawk       | Light trainer         |
+| P-51D Mustang             | Piston fighter        |
+| ATR 72-600                | Regional turboprop    |
+| Airbus A321neo            | Narrow-body airliner  |
+| Boeing 737 MAX 8          | Narrow-body airliner  |
+| Boeing 787-9 Dreamliner   | Wide-body airliner    |
+| Airbus A350               | Wide-body airliner    |
+| Boeing 777-9              | Wide-body airliner    |
+| Airbus BelugaXL           | Oversize freighter    |
+| Antonov An-225 Mriya      | Super-heavy freighter |
+| Concorde                  | Supersonic airliner   |
+| F-22 Raptor               | Air combat fighter    |
+| F-35A Lightning II        | Stealth fighter       |
+| B-2 Spirit                | Stealth bomber        |
+| Space Shuttle Orbiter     | Unpowered glider      |
+| Sikorsky UH-60 Black Hawk | Helicopter            |
 
 Each aircraft has its own engines, weight, speeds, and handling. Every one has a cockpit view and a chase view.
 

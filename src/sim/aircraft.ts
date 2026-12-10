@@ -136,7 +136,7 @@ export type AirlinerShape = {
   /** Propellers on the front of the nacelles, for turboprops. Without them the engines are fans. */
   props?: { radius: number; blades: number }
   /** Axles on each main gear truck, each carrying a pair of wheels. */
-  mainAxles: 1 | 2 | 3
+  mainAxles: number
   tailSpan: number
   finHeight: number
   /** The tailplane sits on top of the fin instead of on the fuselage. */
@@ -146,13 +146,32 @@ export type AirlinerShape = {
    * into the tail. Its radius, the height of its centre, and where it starts and ends.
    */
   hump?: { radius: number; centreY: number; frontZ: number; backZ: number }
-  /** Extra fins on the tailplane tips, which steady a body with a lot of side area. */
-  stabFins?: boolean
-  /** A whale face, as on the BelugaXL: eyes on the hump and a smile along the cockpit windows. */
-  face?: boolean
+  /**
+   * Height of fins on the tailplane tips, which steady a body with a lot of side area. With
+   * `twinTail` they replace the central fin.
+   */
+  endFins?: number
+  twinTail?: boolean
+  /** Upward tilt of each tailplane half in radians. */
+  tailDihedral?: number
+  /** Height of the tailplane root above the centreline, for one set high on an upswept tail. */
+  tailplaneY?: number
+  /**
+   * Paint beyond the plain scheme: the BelugaXL's whale face, with eyes on the hump and a
+   * smile along the cockpit windows, or Antonov's cheatline and titles.
+   */
+  livery?: 'whale' | 'antonov'
+  /** A freighter has no cabin windows along its sides. */
+  freighter?: boolean
   paint: string
   accent: string
 }
+
+/** Height of the tailplane's root above the centreline: on the rear fuselage, or atop the fin. */
+export const tailplaneHeight = (shape: AirlinerShape) =>
+  shape.tTail
+    ? finRoot(shape) * 0.7 + shape.radius * 0.375 + shape.finHeight
+    : (shape.tailplaneY ?? shape.radius * 0.4125)
 
 /** Height above the centreline where the fin stands: the fuselage top, or the end of a hump. */
 export const finRoot = (shape: AirlinerShape) =>
@@ -682,6 +701,8 @@ type AirlinerPlan = {
   spoilers?: boolean
   /** False for an aircraft certified only for hand-flown landings. */
   autoland?: boolean
+  /** False where the brakes and ground spoilers are yours to apply after touchdown. */
+  autobrake?: boolean
   /** Maximum operating speed in knots, and Mach number. */
   vmo: number
   mmo: number
@@ -841,7 +862,7 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
           maxPitch: plan.pitchLimit ? 0.52 : undefined
         }
       : null,
-    autobrake: spoilers,
+    autobrake: plan.autobrake ?? spoilers,
 
     maneuverSpeed: plan.stallSpeed * 1.48 * KNOT * 1.58,
     neverExceedSpeed: plan.vmo * KNOT,
@@ -863,7 +884,13 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
       hull(0, -shape.radius, 0, true),
       hull(-halfSpan, tipY, shape.wing.tipZ + 1),
       hull(halfSpan, tipY, shape.wing.tipZ + 1),
-      hull(0, finRoot(shape) + shape.finHeight, shape.tailZ - 2),
+      ...(shape.twinTail
+        ? [-1, 1].map(side => {
+            const half = shape.tailSpan / 2
+            const tip = tailplaneHeight(shape) + half * Math.sin(shape.tailDihedral ?? 0)
+            return hull(side * half, tip + (shape.endFins ?? 0) * 0.8, shape.tailZ - 2)
+          })
+        : [hull(0, finRoot(shape) + shape.finHeight, shape.tailZ - 2)]),
       hull(0, top, shape.noseZ + length * 0.12),
       // The top of a cargo hump, midway along it
       ...(shape.hump
@@ -907,7 +934,15 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     approachSpeed: Math.round(plan.stallSpeed * 1.33),
     airStartSpeed: Math.min(225, plan.vmo - 25),
     runwayNeeded:
-      plan.mass > 300_000 ? 2800 : plan.mass > 120_000 ? 2600 : plan.mass > 40_000 ? 1700 : 1400,
+      plan.mass > 400_000
+        ? 3000
+        : plan.mass > 300_000
+          ? 2800
+          : plan.mass > 120_000
+            ? 2600
+            : plan.mass > 40_000
+              ? 1700
+              : 1400,
     gauges: {
       airspeed: {
         min: 0,
@@ -1305,10 +1340,87 @@ const BELUGA = airliner({
     tailSpan: 19.8,
     finHeight: 11,
     hump: { radius: 4.4, centreY: 3.74, frontZ: -25.6, backZ: 22.3 },
-    stabFins: true,
-    face: true,
+    endFins: 4.75,
+    livery: 'whale',
+    freighter: true,
     paint: '#f4f6f8',
     accent: '#0a2a80'
+  }
+})
+
+/**
+ * Antonov An-225 Mriya: the heaviest aircraft ever flown, built to carry the Buran orbiter.
+ * Six engines under a high, drooping wing, a twin-fin tail, and 32 wheels. Its controls are
+ * powered and stabilised but set no hard limits. Antonov published no speed limits, so
+ * those are estimates from the An-124 and its known cruise.
+ */
+const AN225 = airliner({
+  id: 'an225',
+  name: 'Antonov An-225 Mriya',
+  label: 'An-225',
+  role: 'Super-heavy freighter',
+  description:
+    'The heaviest aircraft ever flown: six engines, 32 wheels, and a 640 t takeoff weight. Only one flew, and it was destroyed in 2022.',
+  // Landing with a heavy load and 30% fuel. Full tanks bring it to its 640 t maximum.
+  mass: 430_000,
+  thrust: 229_800,
+  powerLabel: '6 × 51,650 lbf',
+  wingArea: 905,
+  chord: 12,
+  inertia: [135_000_000, 220_000_000, 80_000_000],
+  flyByWire: false,
+  flapLabels: ['0', '15', '30'],
+  fuelCapacity: 300_000,
+  fuelDump: false,
+  gear: { y: 5.5, noseZ: -27, mainX: 3.9, mainZ: 2 },
+  // About 150 kt on approach at 500 t, the speed Antonov's crews flew
+  stallSpeed: 105,
+  flapSpeeds: [240, 200],
+  gearSpeed: 250,
+  vmo: 320,
+  mmo: 0.8,
+  // Antonov's 850 km/h top speed. The cargo fuselage's extra drag holds it there.
+  topSpeed: 459,
+  cd0: 0.023,
+  flapLift: 0.8,
+  autoland: false,
+  autobrake: false,
+  climb: 1700,
+  shape: {
+    type: 'airliner',
+    radius: 4,
+    tall: 1.075,
+    noseZ: -32,
+    tailZ: 52,
+    mainAxles: 7,
+    wing: {
+      halfSpan: 44.2,
+      y: 2.4,
+      dihedral: -0.045,
+      rootZ: -13,
+      tipZ: 11,
+      rootChord: 17,
+      tipChord: 4.5,
+      tip: 'plain'
+    },
+    engines: [
+      [9.6, -14.1],
+      [17.5, -9.45],
+      [25.1, -5]
+    ],
+    engineRadius: 1.65,
+    engineLength: 7,
+    engineY: -0.6,
+    tailSpan: 32.65,
+    finHeight: 10,
+    twinTail: true,
+    endFins: 10,
+    tailDihedral: 0.03,
+    tailplaneY: 4,
+    livery: 'antonov',
+    freighter: true,
+    paint: '#f6f7f8',
+    accent: '#0047ab'
   }
 })
 
@@ -2713,6 +2825,7 @@ export const HANGAR: AircraftSpec[] = [
   A350,
   B777,
   BELUGA,
+  AN225,
   CONCORDE,
   F22,
   F35,

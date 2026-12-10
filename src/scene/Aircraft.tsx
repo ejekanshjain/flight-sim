@@ -27,7 +27,8 @@ import {
   HUMP_TAPER_LENGTH,
   type RotorSpec,
   type Shape,
-  type ShuttleShape
+  type ShuttleShape,
+  tailplaneHeight
 } from '../sim/aircraft'
 import { useDisposal } from './dispose'
 
@@ -1065,7 +1066,7 @@ function humpTexture(shape: AirlinerShape) {
   ctx.fillStyle = shape.paint
   ctx.fillRect(0, 0, width, height)
   const hump = shape.hump
-  if (shape.face && hump) {
+  if (shape.livery === 'whale' && hump) {
     // An eye 1.8 m across, 15 m behind the nose and 2.4 m below the hump's centre
     const length = hump.backZ - hump.frontZ
     const around = Math.PI * 2 * hump.radius
@@ -1121,6 +1122,74 @@ function smile(
   }
 }
 
+// Antonov Airlines colours: the cheatline's yellow and royal blue, and the grey belly
+const ANTONOV_YELLOW = '#ffd100'
+const ANTONOV_BLUE = '#0047ab'
+const ANTONOV_BELLY = '#b8bec6'
+
+/**
+ * Antonov's paint: a grey belly under a yellow-over-blue cheatline low on each side, which
+ * sweeps up the rear fuselage to the tailplane, and the "МРІЯ" and "ANTONOV 225" titles.
+ */
+function antonovLivery(
+  ctx: CanvasRenderingContext2D,
+  shape: AirlinerShape,
+  row: (around: number) => number
+) {
+  const { width, height } = ctx.canvas
+  const length = shape.tailZ - shape.noseZ
+  const around = Math.PI * 2 * shape.radius * shape.tall
+  // Canvas pixels per metre along the body and around it
+  const alongScale = width / length
+  const aroundScale = height / around
+  const at = (metres: number) => metres * alongScale
+  const tall = (metres: number) => metres * aroundScale
+  // The cheatline runs at cargo floor level, then climbs the last fifth of the body
+  const climbFrom = at(length * 0.75)
+  const climbTo = at(length * 0.93)
+  for (const [side, up] of [
+    [0.18, -1],
+    [0.82, 1]
+  ]) {
+    const line = row(side)
+    const rise = tall(4) * up
+    // Grey belly from the cheatline down
+    ctx.fillStyle = ANTONOV_BELLY
+    ctx.fillRect(0, up < 0 ? line : 0, width, up < 0 ? height - line : line)
+    /** One stripe `from` to `to` metres above the line, narrowing as it climbs. */
+    const stripe = (from: number, to: number, color: string) => {
+      ctx.fillStyle = color
+      ctx.beginPath()
+      ctx.moveTo(at(1), line + tall(from) * up)
+      ctx.lineTo(climbFrom, line + tall(from) * up)
+      ctx.lineTo(climbTo, line + rise + tall(from * 0.4) * up)
+      ctx.lineTo(climbTo, line + rise + tall(to * 0.4) * up)
+      ctx.lineTo(climbFrom, line + tall(to) * up)
+      ctx.lineTo(at(1), line + tall(to) * up)
+      ctx.closePath()
+      ctx.fill()
+    }
+    stripe(0.1, 0.65, ANTONOV_BLUE)
+    stripe(0.75, 1.4, ANTONOV_YELLOW)
+    // Titles above the yellow, drawn in decimetres. The right side reads from the nose
+    // backward, so its text is mirrored; the left side runs upward down the canvas, so its
+    // text flips.
+    const title = (text: string, from: number, size: number, raise: number) => {
+      ctx.save()
+      ctx.translate(at(from), line + tall(raise) * up)
+      ctx.scale((alongScale / 10) * (up < 0 ? -1 : 1), (aroundScale / 10) * (up < 0 ? 1 : -1))
+      ctx.fillStyle = ANTONOV_BLUE
+      ctx.font = `italic bold ${size * 10}px sans-serif`
+      ctx.textAlign = up < 0 ? 'right' : 'left'
+      ctx.textBaseline = 'bottom'
+      ctx.fillText(text, 0, 0)
+      ctx.restore()
+    }
+    title('ANTONOV 225', 4, 0.9, 1.8)
+    title('МРІЯ', 16, 2.6, 1.8)
+  }
+}
+
 /** Paints the fuselage: belly, a row of cabin windows, cockpit windows, and a cheat line. */
 function liveryTexture(shape: AirlinerShape) {
   const canvas = document.createElement('canvas')
@@ -1138,13 +1207,14 @@ function liveryTexture(shape: AirlinerShape) {
   ctx.fillRect(0, 0, width, row(0.9))
   ctx.fillStyle = shape.accent
   for (const side of [0.215, 0.785]) ctx.fillRect(width * 0.05, row(side) - 2, width * 0.84, 4)
-  if (shape.face) {
+  if (shape.livery === 'whale') {
     smile(ctx, shape, row)
   } else {
+    if (shape.livery === 'antonov') antonovLivery(ctx, shape, row)
     ctx.fillStyle = '#1b2530'
     const pitch = (0.52 / (shape.tailZ - shape.noseZ)) * width
-    // Cabin windows along each side, except on a freighter's hump
-    if (!shape.hump) {
+    // Cabin windows along each side, except on a freighter
+    if (!shape.freighter) {
       for (const around of [0.285, 0.715]) {
         for (let x = width * 0.13; x < width * 0.83; x += pitch) {
           ctx.fillRect(x, row(around) - 3, pitch * 0.45, 6)
@@ -1245,8 +1315,19 @@ export function airlinerParts(shape: AirlinerShape) {
     humpSkin: shape.hump
       ? new MeshStandardMaterial({ map: humpTexture(shape), roughness: 0.38, metalness: 0.1 })
       : null,
-    // Where the tailplane tips sit, for end-plate fins
-    stabTip: { x: shape.tailSpan / 2, z: stabZ + shape.tailSpan * 0.3, chord: stabChord * 0.4 },
+    // Fins on the tailplane tips: swept back, their root as long as 85% of their height
+    endFin: shape.endFins
+      ? plateGeometry(
+          [
+            [0, 0],
+            [shape.endFins, shape.endFins * 0.45],
+            [shape.endFins, shape.endFins * 0.85],
+            [0, shape.endFins * 0.85]
+          ],
+          thick * 0.5
+        ).rotateZ(QUARTER_TURN)
+      : null,
+    stabTip: { x: shape.tailSpan / 2, z: stabZ + shape.tailSpan * 0.3 },
     thick
   }
 }
@@ -1623,7 +1704,7 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
   // The fin's root and tip, and where the tailplane pivots: on the fuselage or the fin top
   const finY = finRoot(shape) * 0.7 + tailLift * 0.5
   const pivotZ = shape.tailZ - length * 0.07
-  const stabY = shape.tTail ? finY + shape.finHeight : tailLift * 0.55
+  const stabY = tailplaneHeight(shape)
   const stabShift = shape.tTail ? built.finTipZ - built.stabRootZ : 0
 
   return (
@@ -1655,22 +1736,31 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
       <Part airframe={airframe} name="tail">
         <group ref={stabs} position={[0, stabY, pivotZ + stabShift]}>
           <group position={[0, 0, -pivotZ]}>
-            <mesh castShadow material={paint.body} geometry={built.stabs[0]} />
-            <mesh castShadow material={paint.body} geometry={built.stabs[1]} />
-            {shape.stabFins &&
-              [-1, 1].map(sign => (
-                <mesh
-                  key={sign}
-                  castShadow
-                  material={paint.body}
-                  position={[built.stabTip.x * sign, 0, built.stabTip.z + built.stabTip.chord / 2]}
-                >
-                  <boxGeometry args={[0.18, shape.tailSpan * 0.24, built.stabTip.chord]} />
-                </mesh>
-              ))}
+            {[0, 1].map(side => {
+              const sign = side === 1 ? 1 : -1
+              const tilt = (shape.tailDihedral ?? 0) * sign
+              const { endFin } = built
+              return (
+                <group key={side} rotation-z={tilt}>
+                  <mesh castShadow material={paint.body} geometry={built.stabs[side]} />
+                  {/* The tip fin stands upright, a fifth of it below the tailplane */}
+                  {endFin && shape.endFins && (
+                    <mesh
+                      castShadow
+                      material={paint.body}
+                      geometry={endFin}
+                      position={[built.stabTip.x * sign, -shape.endFins * 0.2, built.stabTip.z]}
+                      rotation-z={-tilt}
+                    />
+                  )}
+                </group>
+              )
+            })}
           </group>
         </group>
-        <mesh castShadow material={paint.accent} geometry={built.fin} position={[0, finY, 0]} />
+        {!shape.twinTail && (
+          <mesh castShadow material={paint.accent} geometry={built.fin} position={[0, finY, 0]} />
+        )}
       </Part>
     </group>
   )

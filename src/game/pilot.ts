@@ -103,7 +103,7 @@ const TERRAIN_FLOOR = 300
 const ESTABLISHED = 250
 
 // Keys 1 to 4 switch the engines numbered from the left wingtip
-const ENGINE_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4']
+const ENGINE_KEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6']
 
 /**
  * Lateral modes: HDG flies the heading knob, NAV the flight plan, APP the approach course.
