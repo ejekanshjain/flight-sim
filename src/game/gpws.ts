@@ -194,7 +194,7 @@ export class Gpws {
     if (!crossed) return
     this.calledBelow = crossed
     // Airbus aircraft remind the pilot to close the thrust levers at 20 ft
-    const airbus = sim.spec.id === 'a320' || sim.spec.id === 'a380'
+    const airbus = sim.spec.id === 'a320' || sim.spec.id === 'a350'
     if (crossed === 20 && airbus && controls.throttle > 0.05) this.speak('Retard. Retard.', false)
     else this.speak(crossed === 500 ? 'Five hundred' : String(crossed), false)
   }

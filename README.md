@@ -29,7 +29,7 @@ A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.ap
 | Airbus A320               | Narrow-body airliner |
 | Boeing 737 MAX 8          | Narrow-body airliner |
 | Boeing 787-9 Dreamliner   | Wide-body airliner   |
-| Airbus A380               | Double-deck airliner |
+| Airbus A350               | Wide-body airliner   |
 | Concorde                  | Supersonic airliner  |
 | F-22 Raptor               | Air combat fighter   |
 | F-35A Lightning II        | Stealth fighter      |

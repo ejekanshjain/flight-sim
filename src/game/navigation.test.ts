@@ -19,7 +19,7 @@ test.each([
   ['a320', 'ILS 05 NGT'],
   ['b737', 'ILS 05 NGT'],
   ['b787', 'ILS 05 NGT'],
-  ['a380', 'ILS 05 NGT'],
+  ['a350', 'ILS 05 NGT'],
   ['concorde', 'ILS 05 NGT'],
   ['b2', 'ILS 05 NGT'],
   ['c172', 'RNAV 28 MGC']

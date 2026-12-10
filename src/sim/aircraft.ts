@@ -617,8 +617,6 @@ type AirlinerPlan = {
   /** Airbus fly-by-wire also stops the nose at 30° up. */
   pitchLimit?: boolean
   fuelDump: boolean
-  /** Share of forward thrust in reverse. The A380 reverses only its inner engines. */
-  reverseThrust?: number
   /** Extra lift coefficient at full flap. Big wings with simpler flaps get less. */
   flapLift?: number
   /** Maximum operating speed in knots, and Mach number. */
@@ -739,7 +737,7 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     flapSecondsPerNotch: 2.5,
     retractableGear: true,
     gearSeconds: 6,
-    reverseThrust: plan.reverseThrust ?? 0.4,
+    reverseThrust: 0.4,
     flyByWire: plan.flyByWire
       ? {
           alphaMargin: 0.07,
@@ -988,59 +986,57 @@ const B787 = airliner({
   }
 })
 
-const A380 = airliner({
-  id: 'a380',
-  name: 'Airbus A380',
-  label: 'A380',
-  role: 'Double-deck airliner',
+const A350 = airliner({
+  id: 'a350',
+  name: 'Airbus A350',
+  label: 'A350',
+  role: 'Long-haul airliner',
   description:
-    'Four engines and 390 tonnes on an 80-metre wing. Everything takes time: plan your turns and your stop well ahead.',
-  mass: 390_000,
-  thrust: 334_000,
-  thrustLabel: '4 × 75,000 lbf',
-  wingArea: 845,
-  chord: 11,
-  inertia: [130_000_000, 200_000_000, 80_000_000],
+    'The longest twin here, with the A320 fly-by-wire and protections. It climbs hard but stops slowly, so plan your descent early.',
+  mass: 230_000,
+  thrust: 431_000,
+  thrustLabel: '2 × 97,000 lbf',
+  wingArea: 464.3,
+  chord: 7.5,
+  inertia: [56_000_000, 74_000_000, 21_000_000],
   flyByWire: true,
   pitchLimit: true,
   flapLabels: ['0', '1', '2', '3', 'FULL'],
-  fuelCapacity: 254_000,
+  fuelCapacity: 124_000,
   fuelDump: true,
-  gear: { y: 6.6, noseZ: -28, mainX: 6.2, mainZ: 2 },
-  stallSpeed: 100,
-  flapSpeeds: [263, 220, 196, 182],
+  gear: { y: 5.3, noseZ: -30.5, mainX: 5.3, mainZ: 2 },
+  stallSpeed: 110,
+  flapSpeeds: [255, 212, 195, 186],
   gearSpeed: 250,
   vmo: 340,
   mmo: 0.89,
-  // Only the two inner engines have reversers
-  reverseThrust: 0.2,
-  climb: 2000,
+  // Like the 787, its approach speed near 145 kt at landing weight needs less lift from
+  // the flaps than the narrow-bodies get
+  flapLift: 0.8,
+  climb: 2600,
   shape: {
     type: 'airliner',
-    radius: 3.57,
-    tall: 1.18,
-    noseZ: -31,
-    tailZ: 41.7,
-    decks: 2,
+    radius: 2.98,
+    tall: 1.02,
+    noseZ: -35,
+    tailZ: 38.8,
+    decks: 1,
     wing: {
-      halfSpan: 39.9,
-      y: -2.2,
+      halfSpan: 32.4,
+      y: -1.7,
       dihedral: 0.1,
-      rootZ: -9,
-      tipZ: 14.8,
-      rootChord: 17.5,
-      tipChord: 4,
-      tip: 'fence'
+      rootZ: -8,
+      tipZ: 11,
+      rootChord: 13,
+      tipChord: 2.3,
+      tip: 'sharklet'
     },
-    engines: [
-      [14.9, -9.5],
-      [25.7, -1.5]
-    ],
-    engineRadius: 1.9,
-    engineLength: 6,
-    engineY: -4.3,
-    tailSpan: 30.4,
-    finHeight: 13,
+    engines: [[10.2, -11.5]],
+    engineRadius: 1.85,
+    engineLength: 7,
+    engineY: -2.7,
+    tailSpan: 19.5,
+    finHeight: 9,
     paint: '#f4f4f2',
     accent: '#16406e'
   }
@@ -2377,7 +2373,7 @@ export const HANGAR: AircraftSpec[] = [
   A320,
   B737,
   B787,
-  A380,
+  A350,
   CONCORDE,
   F22,
   F35,

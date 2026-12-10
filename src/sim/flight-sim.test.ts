@@ -434,8 +434,8 @@ test('a hard touchdown and a gear-up landing both end the flight', () => {
   expect(gearUp.crash).toBe('gear-up')
 })
 
-test('fuel has weight, and dumping lightens an A380 down to landing fuel', () => {
-  const sim = flying(find('a380'), 6000, 250 * KNOT)
+test('fuel has weight, and dumping lightens an A350 down to landing fuel', () => {
+  const sim = flying(find('a350'), 6000, 250 * KNOT)
   // Placed in the air with landing fuel, so at the listed mass
   expect(sim.mass).toBeCloseTo(sim.spec.mass)
   sim.fuel = sim.spec.fuelCapacity

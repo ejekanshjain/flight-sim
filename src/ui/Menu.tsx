@@ -102,7 +102,7 @@ const KEYBOARD_CONTROLS: ControlGroup[] = [
       [[',', '.'], 'Left or right brake, to turn tightly on the ground'],
       [['P'], 'Parking brake. Set it by a fuel truck at any airport to refuel'],
       [['L'], 'Landing lights'],
-      [['-'], 'Dump fuel to land lighter: 787, A380, Concorde, and F-35A'],
+      [['-'], 'Dump fuel to land lighter: 787, A350, Concorde, and F-35A'],
       [['Tab'], 'B-2: open or close the bombsight'],
       [['Enter'], 'Fire a missile, or in the bombsight drop a bomb. Hold over a city for a string']
     ]
@@ -166,7 +166,7 @@ const PAD_CONTROLS: ControlGroup[] = [
       [['R'], 'Reverse thrust, on the ground or in the air'],
       [['B'], 'Open or close the airbrake'],
       [['L'], 'Landing lights'],
-      [['-'], 'Dump fuel to land lighter: 787, A380, Concorde, and F-35A'],
+      [['-'], 'Dump fuel to land lighter: 787, A350, Concorde, and F-35A'],
       [['Tab'], 'B-2: open or close the bombsight'],
       [['1'], 'Start or stop engine 1. Once it is off and on fire, fire its extinguisher'],
       [['2'], 'The same for engine 2'],
