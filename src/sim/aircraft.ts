@@ -141,9 +141,30 @@ export type AirlinerShape = {
   finHeight: number
   /** The tailplane sits on top of the fin instead of on the fuselage. */
   tTail?: boolean
+  /**
+   * A cargo bubble over the fuselage, as on the Beluga: a wider tube from above the cockpit
+   * into the tail. Its radius, the height of its centre, and where it starts and ends.
+   */
+  hump?: { radius: number; centreY: number; frontZ: number; backZ: number }
+  /** Extra fins on the tailplane tips, which steady a body with a lot of side area. */
+  stabFins?: boolean
+  /** A whale face, as on the BelugaXL: eyes on the hump and a smile along the cockpit windows. */
+  face?: boolean
   paint: string
   accent: string
 }
+
+/** Height above the centreline where the fin stands: the fuselage top, or the end of a hump. */
+export const finRoot = (shape: AirlinerShape) =>
+  shape.hump
+    ? shape.hump.centreY * (1 - HUMP_TAPER_DROP) + shape.hump.radius * (1 - HUMP_TAPER)
+    : shape.radius * shape.tall
+
+// How far a hump's radius shrinks, and its centre drops, from full size to its back end, and
+// the share of its length that narrowing takes
+export const HUMP_TAPER = 0.75
+export const HUMP_TAPER_DROP = 0.5
+export const HUMP_TAPER_LENGTH = 0.24
 
 /** Proportions of the visible model. Positions are in body axes. */
 export type Shape =
@@ -352,6 +373,8 @@ export type AircraftSpec = {
   flapSpeeds: number[]
   gearSpeed: number | null
   flapSecondsPerNotch: number
+  /** The autopilot can land the aircraft and brake it on the runway. Without it, it hands over at 50 ft. */
+  autoland: boolean
   retractableGear: boolean
   gearSeconds: number
   /** Share of forward thrust available in reverse. */
@@ -546,6 +569,7 @@ const CESSNA: AircraftSpec = {
   flapSpeeds: [110, 85, 85],
   gearSpeed: null,
   flapSecondsPerNotch: 1.5,
+  autoland: false,
   retractableGear: false,
   gearSeconds: 3,
   // A fixed-pitch propeller cannot reverse
@@ -656,6 +680,8 @@ type AirlinerPlan = {
   cd0?: number
   /** Without ground spoilers and autobrakes, as on the ATR, you brake and dump lift yourself. */
   spoilers?: boolean
+  /** False for an aircraft certified only for hand-flown landings. */
+  autoland?: boolean
   /** Maximum operating speed in knots, and Mach number. */
   vmo: number
   mmo: number
@@ -801,6 +827,7 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
     flapSpeeds: plan.flapSpeeds,
     gearSpeed: plan.gearSpeed,
     flapSecondsPerNotch: 2.5,
+    autoland: plan.autoland ?? true,
     retractableGear: true,
     gearSeconds: 6,
     // A propeller's blades twist to reverse pitch and push harder than a fan's reversers
@@ -836,8 +863,18 @@ function airliner(plan: AirlinerPlan): AircraftSpec {
       hull(0, -shape.radius, 0, true),
       hull(-halfSpan, tipY, shape.wing.tipZ + 1),
       hull(halfSpan, tipY, shape.wing.tipZ + 1),
-      hull(0, top + shape.finHeight, shape.tailZ - 2),
+      hull(0, finRoot(shape) + shape.finHeight, shape.tailZ - 2),
       hull(0, top, shape.noseZ + length * 0.12),
+      // The top of a cargo hump, midway along it
+      ...(shape.hump
+        ? [
+            hull(
+              0,
+              shape.hump.centreY + shape.hump.radius,
+              (shape.hump.frontZ + shape.hump.backZ) / 2
+            )
+          ]
+        : []),
       // Engine pods hang low enough to scrape in a steep bank near the ground
       ...shape.engines.flatMap(([x, z]) => [
         hull(-x, shape.engineY - shape.engineRadius * 0.85, z + 1, true),
@@ -1012,6 +1049,7 @@ const ATR72 = airliner({
   // Nacelles, gear fairings, and propellers add drag. This gives ATR's 275 kt top cruise.
   cd0: 0.027,
   spoilers: false,
+  autoland: false,
   climb: 1355,
   shape: {
     type: 'airliner',
@@ -1207,6 +1245,74 @@ const A350 = airliner({
 })
 
 /**
+ * Airbus BelugaXL: an A330-200 with a lowered cockpit and a cargo bubble 8.8 m wide for
+ * aircraft parts. It keeps the A330 wing, engines, and flight controls, but is certified only
+ * for hand-flown landings. Airbus publishes no speed limits for it, so those are the A330's.
+ */
+const BELUGA = airliner({
+  id: 'beluga',
+  name: 'Airbus BelugaXL',
+  label: 'BelugaXL',
+  role: 'Oversize freighter',
+  description:
+    'An A330 with a cargo bubble 8.8 m wide, built to carry airliner wings. It cruises slowly and has no autoland, so you land it by hand.',
+  // Carrying a 28 t wing set with 30% fuel, under the 187 t maximum landing weight. Full
+  // tanks bring it to its 227 t maximum takeoff weight.
+  mass: 176_000,
+  thrust: 316_300,
+  powerLabel: '2 × 71,100 lbf',
+  wingArea: 361.6,
+  chord: 7.27,
+  inertia: [31_000_000, 44_000_000, 15_000_000],
+  flyByWire: true,
+  pitchLimit: true,
+  flapLabels: ['0', '1', '2', '3', 'FULL'],
+  fuelCapacity: 73_000,
+  fuelDump: false,
+  gear: { y: 4.76, noseZ: -20.2, mainX: 5.35, mainZ: 2 },
+  stallSpeed: 104,
+  flapSpeeds: [240, 196, 186, 180],
+  gearSpeed: 250,
+  vmo: 330,
+  mmo: 0.86,
+  // The bubble's extra skin and cross-section add drag: full power gives about M0.78 high up,
+  // so it cruises near its usual M0.69
+  topSpeed: 450,
+  cd0: 0.035,
+  autoland: false,
+  climb: 2000,
+  shape: {
+    type: 'airliner',
+    radius: 2.82,
+    tall: 1,
+    noseZ: -28.4,
+    tailZ: 34.7,
+    mainAxles: 2,
+    wing: {
+      halfSpan: 30.15,
+      y: -1.7,
+      dihedral: 0.1,
+      rootZ: -7.3,
+      tipZ: 9.1,
+      rootChord: 11,
+      tipChord: 2.5,
+      tip: 'sharklet'
+    },
+    engines: [[9.35, -8.8]],
+    engineRadius: 1.45,
+    engineLength: 5.6,
+    engineY: -2.43,
+    tailSpan: 19.8,
+    finHeight: 11,
+    hump: { radius: 4.4, centreY: 3.74, frontZ: -25.6, backZ: 22.3 },
+    stabFins: true,
+    face: true,
+    paint: '#f4f6f8',
+    accent: '#0a2a80'
+  }
+})
+
+/**
  * Boeing 777-9: the largest twinjet, on a 72 m composite wing whose tips fold up for the
  * gate. Boeing's planning figures are preliminary until it is certified; the speed limits
  * come from the 777-300ER.
@@ -1394,6 +1500,7 @@ function concorde(): AircraftSpec {
     flapSpeeds: [325, 270],
     gearSpeed: 270,
     flapSecondsPerNotch: 3,
+    autoland: true,
     retractableGear: true,
     gearSeconds: 7,
     reverseThrust: 0.3,
@@ -1607,6 +1714,7 @@ function b2(): AircraftSpec {
     flapSpeeds: [],
     gearSpeed: 230,
     flapSecondsPerNotch: 1,
+    autoland: true,
     retractableGear: true,
     gearSeconds: 8,
     reverseThrust: 0,
@@ -1690,6 +1798,7 @@ const B2 = b2()
 /** Values the two fighters share. */
 const FIGHTER = {
   flapSecondsPerNotch: 1,
+  autoland: false,
   retractableGear: true,
   gearSeconds: 4,
   // No thrust reversers, and the flight computer lowers the flaps with the gear
@@ -2088,6 +2197,7 @@ function mustang(): AircraftSpec {
     flapSpeeds: [143, 143, 143],
     gearSpeed: 148,
     flapSecondsPerNotch: 3,
+    autoland: false,
     retractableGear: true,
     gearSeconds: 8,
     reverseThrust: 0,
@@ -2320,6 +2430,7 @@ function shuttle(): AircraftSpec {
     flapSpeeds: [],
     gearSpeed: 300,
     flapSecondsPerNotch: 1,
+    autoland: false,
     retractableGear: true,
     gearSeconds: 6,
     reverseThrust: 0,
@@ -2505,6 +2616,7 @@ function blackHawk(): AircraftSpec {
     flapSpeeds: [],
     gearSpeed: null,
     flapSecondsPerNotch: 1,
+    autoland: false,
     retractableGear: false,
     gearSeconds: 1,
     reverseThrust: 0,
@@ -2600,6 +2712,7 @@ export const HANGAR: AircraftSpec[] = [
   B787,
   A350,
   B777,
+  BELUGA,
   CONCORDE,
   F22,
   F35,

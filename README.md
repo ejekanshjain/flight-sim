@@ -1,6 +1,6 @@
 # Flight Simulator
 
-A flight simulator that runs in your browser. Fly fourteen real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, over nine islands with twelve airports.
+A flight simulator that runs in your browser. Fly fifteen real aircraft, from a Cessna to the Space Shuttle and a Black Hawk helicopter, over nine islands with twelve airports.
 
 **Play it live: [flight-sim-ten-blue.vercel.app](https://flight-sim-ten-blue.vercel.app/)**
 
@@ -15,7 +15,7 @@ A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.ap
 - **Fly over living cities:** five cities with their own look, skyscraper downtowns, traffic in the streets, and red beacons on the tall towers at night.
 - **Build a career:** climb from Student Pilot through twelve ranks to Spacecraft Commander, with a checkride for each, and a logbook of your flight time and landings.
 - **Go to space:** launch Falcon 9 by hand, chase the space station down and dock Crew Dragon, then splash down near the islands, or land the booster on a barge.
-- **Take on missions:** 38 missions in eight groups, from step-by-step tutorials to dogfights, sea rescues, and a tower demolition.
+- **Take on missions:** 39 missions in eight groups, from step-by-step tutorials to dogfights, sea rescues, and a tower demolition.
 - **Set the conditions:** calm, light, or strong wind. Clear, cloudy, rain, fog, or storm weather. Morning, noon, evening, or night.
 - **Look around:** drag the mouse to circle the aircraft or turn your head in the cockpit, and lock the view on the runway for the turn onto final.
 - **Take pictures:** photo mode freezes the flight, hides the panels, and gives you a free camera.
@@ -32,6 +32,7 @@ A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.ap
 | Boeing 787-9 Dreamliner   | Wide-body airliner   |
 | Airbus A350               | Wide-body airliner   |
 | Boeing 777-9              | Wide-body airliner   |
+| Airbus BelugaXL           | Oversize freighter   |
 | Concorde                  | Supersonic airliner  |
 | F-22 Raptor               | Air combat fighter   |
 | F-35A Lightning II        | Stealth fighter      |
@@ -47,7 +48,7 @@ Each aircraft has its own engines, weight, speeds, and handling. Every one has a
 | ---------- | -------- | ------------------------------------------------------------------------------------------------ |
 | Tutorial   | 5        | Learn the controls, takeoff, landing, airliner startup, and the autopilot                        |
 | Speed Run  | 4        | Race through rings against the clock, and down a city avenue on your side between towers         |
-| Airline    | 2        | Fly passengers gate to gate on a flight plan                                                     |
+| Airline    | 3        | Fly passengers or an oversize cargo gate to gate on a flight plan                                |
 | Challenge  | 11       | Land after engine fires, hydraulic failures, fuel leaks, storms, and fog                         |
 | Bombing    | 4        | Drop bombs on a range and on targets from the B-2                                                |
 | Strike     | 3        | Fire missiles and fly low under the radar                                                        |
@@ -64,17 +65,17 @@ Your best stars are kept in the browser.
 
 ## Career
 
-The Career tab arranges the same 38 missions and the 7 spaceflights into ranks. A rank's flights open together, in any order. Its last flight is the checkride, which opens once the others are passed. Passing it earns the rank.
+The Career tab arranges the same 39 missions and the 7 spaceflights into ranks. A rank's flights open together, in any order. Its last flight is the checkride, which opens once the others are passed. Passing it earns the rank.
 
-| Track      | Ranks                            | Aircraft                |
-| ---------- | -------------------------------- | ----------------------- |
-| Licences   | Private Pilot, Commercial Pilot  | Cessna, P-51, A321neo   |
-| Airline    | First Officer, Airline Captain   | 737, A321neo, 787       |
-| Fighter    | Fighter Pilot, Strike Pilot, Ace | F-22, F-35              |
-| Bomber     | Bomber Pilot                     | B-2                     |
-| Helicopter | Rescue Pilot                     | Black Hawk              |
-| Test Pilot | Test Pilot                       | Concorde, Space Shuttle |
-| Astronaut  | Astronaut, Spacecraft Commander  | Falcon 9, Crew Dragon   |
+| Track      | Ranks                            | Aircraft                    |
+| ---------- | -------------------------------- | --------------------------- |
+| Licences   | Private Pilot, Commercial Pilot  | Cessna, P-51, A321neo       |
+| Airline    | First Officer, Airline Captain   | 737, A321neo, 787, BelugaXL |
+| Fighter    | Fighter Pilot, Strike Pilot, Ace | F-22, F-35                  |
+| Bomber     | Bomber Pilot                     | B-2                         |
+| Helicopter | Rescue Pilot                     | Black Hawk                  |
+| Test Pilot | Test Pilot                       | Concorde, Space Shuttle     |
+| Astronaut  | Astronaut, Spacecraft Commander  | Falcon 9, Crew Dragon       |
 
 Commercial Pilot opens the Airline, Fighter, Bomber, and Helicopter tracks. Fighter Pilot opens Test Pilot, and Test Pilot opens the Astronaut track, flown in the Space tab's flights. Missions passed anywhere count toward the career, and every aircraft stays open in Free Flight.
 

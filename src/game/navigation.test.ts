@@ -143,6 +143,41 @@ test('level change climbs to the altitude knob at the speed knob, then holds it'
   expect(Math.abs(sim.indicatedAirspeed / pilot.autothrottle.speed - 1)).toBeLessThan(0.1)
 })
 
+test('the BelugaXL autopilot hands over at 50 ft, as it has no autoland', () => {
+  const spec = HANGAR.find(candidate => candidate.id === 'beluga')
+  const approach = APPROACHES.find(candidate => candidate.id === 'ILS 05 NGT')
+  if (!spec || !approach) throw new Error('Missing beluga')
+  const sim = new FlightSim(ISLAND_GROUND, spec)
+  const pilot = new Pilot()
+  const nav = new Navigator()
+  const start = onCentreline(approach.end, 20_000)
+  const heading = (approach.end.heading * Math.PI) / 180
+  sim.placeInAir(
+    start.x,
+    approach.fixes[1].altitude,
+    start.z,
+    heading,
+    spec.approachSpeed * KNOT * 1.3
+  )
+  pilot.resetForAir(spec)
+  nav.select(approach, sim)
+  pilot.flyApproach(true, sim, nav)
+  pilot.press('KeyX', false, sim)
+  pilot.controls.flapNotch = spec.flapLabels.length - 1
+  pilot.controls.gearDown = true
+  for (let time = 0; time < 600 && !sim.crash && pilot.autopilot.on; time += STEP) {
+    nav.update(sim)
+    pilot.update(STEP, sim, nav)
+    sim.step(STEP, pilot.controls, CALM)
+  }
+  // Still flying, just above the runway, with the throttle closed for the flare
+  expect(sim.crash).toBeNull()
+  expect(sim.onGround).toBe(false)
+  expect(sim.altitudeAgl).toBeLessThan(20)
+  expect(Math.abs(nav.guidance.across)).toBeLessThan(5)
+  expect(pilot.controls.throttle).toBe(0)
+})
+
 // A long trip, a short hop that ends past the destination, and one into a mountain valley
 test.each([
   ['NGT', 'EMK'],

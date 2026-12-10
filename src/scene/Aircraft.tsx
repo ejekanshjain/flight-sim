@@ -16,14 +16,18 @@ import {
 } from 'three'
 import { game, useGame } from '../game/game'
 import { PART_NAMES, type PartName } from '../game/wreck'
-import type {
-  AircraftSpec,
-  AirlinerShape,
-  BomberShape,
-  HelicopterShape,
-  RotorSpec,
-  Shape,
-  ShuttleShape
+import {
+  type AircraftSpec,
+  type AirlinerShape,
+  type BomberShape,
+  finRoot,
+  type HelicopterShape,
+  HUMP_TAPER,
+  HUMP_TAPER_DROP,
+  HUMP_TAPER_LENGTH,
+  type RotorSpec,
+  type Shape,
+  type ShuttleShape
 } from '../sim/aircraft'
 import { useDisposal } from './dispose'
 
@@ -978,6 +982,145 @@ function fuselageGeometry(shape: AirlinerShape) {
   return { nose: section(0, split), body: section(split, stations) }
 }
 
+/**
+ * A cargo hump over the fuselage as a closed tube: a rounded front above the cockpit, full
+ * width through the middle, then narrowing and dropping into the tail. Texture coordinates
+ * run along it (u) and around it from the bottom (v).
+ */
+function humpGeometry(hump: NonNullable<AirlinerShape['hump']>) {
+  const stations = 40
+  const around = 28
+  const { radius, centreY, frontZ, backZ } = hump
+  const frontLength = radius * 1.1
+  const taperLength = (backZ - frontZ) * HUMP_TAPER_LENGTH
+  const positions: number[] = []
+  const uvs: number[] = []
+  for (let i = 0; i <= stations; i++) {
+    const along = i / stations
+    const z = frontZ + along * (backZ - frontZ)
+    const intoFront = Math.max(0, 1 - (z - frontZ) / frontLength)
+    const intoTaper = Math.max(0, (z - (backZ - taperLength)) / taperLength)
+    const r = radius * Math.max(0.05, Math.sqrt(1 - intoFront ** 2)) * (1 - HUMP_TAPER * intoTaper)
+    const y = centreY * (1 - HUMP_TAPER_DROP * intoTaper)
+    for (let j = 0; j <= around; j++) {
+      const angle = (j / around) * Math.PI * 2
+      positions.push(r * Math.sin(angle), y - r * Math.cos(angle), z)
+      uvs.push(along, j / around)
+    }
+  }
+  const index: number[] = []
+  for (let i = 0; i < stations; i++) {
+    for (let j = 0; j < around; j++) {
+      const a = i * (around + 1) + j
+      const b = a + around + 1
+      index.push(a, a + 1, b, b, a + 1, b + 1)
+    }
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
+  geometry.setAttribute('uv', new BufferAttribute(new Float32Array(uvs), 2))
+  geometry.setIndex(index)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
+// The BelugaXL's face: near-black navy for the smile and eye outline, a grey-blue iris
+const FACE_NAVY = '#0d1428'
+const FACE_IRIS = '#7a8fa3'
+
+/**
+ * Draws one whale eye centred at (x, y) on a canvas, `rx` and `ry` pixels across. `up` is -1
+ * where the canvas runs upward along the body, as on the right side, and 1 on the left.
+ */
+function drawEye(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  rx: number,
+  ry: number,
+  up: number
+) {
+  const ellipse = (dx: number, dy: number, sx: number, sy: number, color: string) => {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.ellipse(x + dx * rx, y + dy * ry * up, sx * rx, sy * ry, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ellipse(0, 0, 1, 1, FACE_NAVY)
+  ellipse(0, 0, 0.8, 0.8, FACE_IRIS)
+  // The pupil sits forward and low, leaving a crescent of iris behind it
+  ellipse(-0.12, -0.08, 0.66, 0.66, FACE_NAVY)
+  ellipse(0.22, 0.28, 0.2, 0.2, '#ffffff')
+  ellipse(-0.3, -0.3, 0.09, 0.09, '#ffffff')
+}
+
+/** Paints the hump white, with the whale's eyes for a face livery. */
+function humpTexture(shape: AirlinerShape) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1024
+  canvas.height = 512
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Airliner paint needs a 2D canvas, which this browser refused')
+  const { width, height } = canvas
+  ctx.fillStyle = shape.paint
+  ctx.fillRect(0, 0, width, height)
+  const hump = shape.hump
+  if (shape.face && hump) {
+    // An eye 1.8 m across, 15 m behind the nose and 2.4 m below the hump's centre
+    const length = hump.backZ - hump.frontZ
+    const around = Math.PI * 2 * hump.radius
+    const along = (shape.noseZ + 15 - hump.frontZ) / length
+    const angle = Math.acos(Math.min(1, 2.4 / hump.radius)) / (Math.PI * 2)
+    const rx = (0.9 / length) * width
+    const ry = (0.9 / around) * height
+    drawEye(ctx, along * width, (1 - angle) * height, rx, ry, -1)
+    drawEye(ctx, along * width, angle * height, rx, ry, 1)
+  }
+  const texture = new CanvasTexture(canvas)
+  texture.colorSpace = SRGBColorSpace
+  texture.anisotropy = 8
+  return texture
+}
+
+/**
+ * The whale's smile: a navy band along the low cockpit windows on each side, 0.8 m deep at
+ * the nose and narrowing over 10 m to an upturned tip. The windows sit inside it.
+ */
+function smile(
+  ctx: CanvasRenderingContext2D,
+  shape: AirlinerShape,
+  row: (around: number) => number
+) {
+  const { width } = ctx.canvas
+  const length = shape.tailZ - shape.noseZ
+  const around = Math.PI * 2 * shape.radius
+  const start = (1.5 / length) * width
+  const end = (11.5 / length) * width
+  // Window level sits 1.1 m below the centreline, a fifth of the way round from the belly
+  for (const [side, up] of [
+    [0.19, 1],
+    [0.81, -1]
+  ]) {
+    const deep = (depth: number) => (depth / around) * (row(0) - row(1))
+    const centre = row(side)
+    ctx.fillStyle = FACE_NAVY
+    ctx.beginPath()
+    ctx.moveTo(start, centre - deep(0.4))
+    ctx.lineTo(end, centre - deep(0.15) - up * deep(0.2))
+    // The tip curls up into a dimple
+    ctx.quadraticCurveTo(
+      end + deep(0.5),
+      centre - up * deep(0.5),
+      end + deep(0.2),
+      centre - up * deep(0.9)
+    )
+    ctx.lineTo(end - deep(0.1), centre + deep(0.15) - up * deep(0.2))
+    ctx.lineTo(start, centre + deep(0.4))
+    ctx.closePath()
+    ctx.fill()
+  }
+}
+
 /** Paints the fuselage: belly, a row of cabin windows, cockpit windows, and a cheat line. */
 function liveryTexture(shape: AirlinerShape) {
   const canvas = document.createElement('canvas')
@@ -995,18 +1138,24 @@ function liveryTexture(shape: AirlinerShape) {
   ctx.fillRect(0, 0, width, row(0.9))
   ctx.fillStyle = shape.accent
   for (const side of [0.215, 0.785]) ctx.fillRect(width * 0.05, row(side) - 2, width * 0.84, 4)
-  ctx.fillStyle = '#1b2530'
-  const pitch = (0.52 / (shape.tailZ - shape.noseZ)) * width
-  // Cabin windows along each side
-  for (const around of [0.285, 0.715]) {
-    for (let x = width * 0.13; x < width * 0.83; x += pitch) {
-      ctx.fillRect(x, row(around) - 3, pitch * 0.45, 6)
+  if (shape.face) {
+    smile(ctx, shape, row)
+  } else {
+    ctx.fillStyle = '#1b2530'
+    const pitch = (0.52 / (shape.tailZ - shape.noseZ)) * width
+    // Cabin windows along each side, except on a freighter's hump
+    if (!shape.hump) {
+      for (const around of [0.285, 0.715]) {
+        for (let x = width * 0.13; x < width * 0.83; x += pitch) {
+          ctx.fillRect(x, row(around) - 3, pitch * 0.45, 6)
+        }
+      }
     }
+    // Cockpit windows wrap the top of the nose
+    ctx.fillRect(width * 0.035, row(0.44), width * 0.022, row(0.3) - row(0.44))
+    ctx.fillRect(width * 0.035, row(0.7), width * 0.022, row(0.56) - row(0.7))
+    ctx.fillRect(width * 0.028, row(0.56), width * 0.012, row(0.44) - row(0.56))
   }
-  // Cockpit windows wrap the top of the nose
-  ctx.fillRect(width * 0.035, row(0.44), width * 0.022, row(0.3) - row(0.44))
-  ctx.fillRect(width * 0.035, row(0.7), width * 0.022, row(0.56) - row(0.7))
-  ctx.fillRect(width * 0.028, row(0.56), width * 0.012, row(0.44) - row(0.56))
   const texture = new CanvasTexture(canvas)
   texture.colorSpace = SRGBColorSpace
   texture.anisotropy = 8
@@ -1092,6 +1241,12 @@ export function airlinerParts(shape: AirlinerShape) {
     spoilers: [plateGeometry(mirrored(spoiler), thick * 0.2), plateGeometry(spoiler, thick * 0.2)],
     stabs: [plateGeometry(mirrored(stab), thick * 0.5), plateGeometry(stab, thick * 0.5)],
     fin: plateGeometry(fin, thick * 0.6).rotateZ(QUARTER_TURN),
+    hump: shape.hump ? humpGeometry(shape.hump) : null,
+    humpSkin: shape.hump
+      ? new MeshStandardMaterial({ map: humpTexture(shape), roughness: 0.38, metalness: 0.1 })
+      : null,
+    // Where the tailplane tips sit, for end-plate fins
+    stabTip: { x: shape.tailSpan / 2, z: stabZ + shape.tailSpan * 0.3, chord: stabChord * 0.4 },
     thick
   }
 }
@@ -1466,7 +1621,7 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
   }
 
   // The fin's root and tip, and where the tailplane pivots: on the fuselage or the fin top
-  const finY = top * 0.7 + tailLift * 0.5
+  const finY = finRoot(shape) * 0.7 + tailLift * 0.5
   const pivotZ = shape.tailZ - length * 0.07
   const stabY = shape.tTail ? finY + shape.finHeight : tailLift * 0.55
   const stabShift = shape.tTail ? built.finTipZ - built.stabRootZ : 0
@@ -1475,7 +1630,13 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
     <group ref={airframe.root}>
       <Part airframe={airframe} name="fuselage">
         <mesh castShadow material={built.skin} geometry={built.fuselage.body} />
-        <group ref={beacon} position={[0, top + 0.15, 0]}>
+        {built.hump && built.humpSkin && (
+          <mesh castShadow material={built.humpSkin} geometry={built.hump} />
+        )}
+        <group
+          ref={beacon}
+          position={[0, (shape.hump ? shape.hump.centreY + shape.hump.radius : top) + 0.15, 0]}
+        >
           <mesh material={paint.red}>
             <sphereGeometry args={[0.25, 8, 6]} />
           </mesh>
@@ -1496,6 +1657,17 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
           <group position={[0, 0, -pivotZ]}>
             <mesh castShadow material={paint.body} geometry={built.stabs[0]} />
             <mesh castShadow material={paint.body} geometry={built.stabs[1]} />
+            {shape.stabFins &&
+              [-1, 1].map(sign => (
+                <mesh
+                  key={sign}
+                  castShadow
+                  material={paint.body}
+                  position={[built.stabTip.x * sign, 0, built.stabTip.z + built.stabTip.chord / 2]}
+                >
+                  <boxGeometry args={[0.18, shape.tailSpan * 0.24, built.stabTip.chord]} />
+                </mesh>
+              ))}
           </group>
         </group>
         <mesh castShadow material={paint.accent} geometry={built.fin} position={[0, finY, 0]} />

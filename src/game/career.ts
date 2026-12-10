@@ -64,7 +64,7 @@ export const RANKS: Rank[] = [
     title: 'Airline Captain',
     track: 'Airline',
     after: 'first-officer',
-    flights: ['hydraulics', 'gear-stuck', 'dual-fire', 'fuel-leak']
+    flights: ['hydraulics', 'gear-stuck', 'dual-fire', 'wing-delivery', 'fuel-leak']
   },
   {
     id: 'fighter',

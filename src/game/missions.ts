@@ -379,22 +379,35 @@ const steepBank = (context: MissionContext) => Math.abs(context.sim.bank) > 40 *
  * Passengers notice steep banks and hard pulls. A moment of either only worries them; it
  * takes 4 seconds of it before they are frightened.
  */
-const comfort: Failure = {
-  reason:
-    'The passengers were frightened by steep banks or hard pulls. Keep the bank under 35° and the pull gentle.',
+/**
+ * Fails a flight flown with steep banks or hard pulls. `reason` says what came to harm, and
+ * `uneasy` starts the warning, such as 'Passengers uneasy'.
+ */
+const gentleHandling = (reason: string, uneasy: string): Failure => ({
+  reason: `${reason} Keep the bank under 35° and the pull gentle.`,
   failed: context =>
     !context.sim.onGround &&
     (steepBank(context) || context.sim.gLoad > 1.8 || context.sim.gLoad < 0.3),
   grace: 4,
   warning: context => {
     if (steepBank(context)) {
-      return `Passengers uneasy: bank under 35°. Roll level with [${context.sim.bank > 0 ? '←' : '→'}].`
+      return `${uneasy}: bank under 35°. Roll level with [${context.sim.bank > 0 ? '←' : '→'}].`
     }
     return context.sim.gLoad > 1.8
-      ? 'Passengers uneasy: pull more gently. Ease off [↓].'
-      : 'Passengers uneasy: push more gently. Ease off [↑].'
+      ? `${uneasy}: pull more gently. Ease off [↓].`
+      : `${uneasy}: push more gently. Ease off [↑].`
   }
-}
+})
+
+const comfort = gentleHandling(
+  'The passengers were frightened by steep banks or hard pulls.',
+  'Passengers uneasy'
+)
+
+const cargoCare = gentleHandling(
+  'The wing set shifted in its cradle under steep banks or hard pulls.',
+  'Cargo straining'
+)
 
 const startup = (engines: number): Objective[] => [
   // One controller button does all three, and a second press would stop the engines again
@@ -1090,6 +1103,35 @@ export const MISSIONS: Mission[] = [
       }
     ],
     failures: [tooHard(600 * FPM), offRunway, comfort]
+  },
+  {
+    id: 'wing-delivery',
+    title: 'Wing Delivery',
+    category: 'Airline',
+    aircraft: 'beluga',
+    summary: 'Carry the wings of a new airliner from Coral Bay to Eastmark in the BelugaXL.',
+    briefing:
+      'A BelugaXL waits at a Coral Bay gate with the wings of a new airliner in its hold. Start up and let the autopilot fly the plan to Eastmark. The BelugaXL has no autoland, so you land it in the crosswind. Rough handling or a hard touchdown damages the wings. Then park at an Eastmark gate.',
+    start: { kind: 'stand', airport: 'CBI' },
+    destination: 'EMK',
+    wind: 'light',
+    objectives: [
+      ...startup(2),
+      { text: 'Push back, taxi out, and take off.', done: airborne(150) },
+      {
+        text: 'Press [J] and [X]: the autopilot flies the route and the approach.',
+        done: c => c.nav.plan !== null && !c.nav.enroute
+      },
+      {
+        text: 'At 50 ft the autopilot hands you control. Raise the nose gently, touch down, and hold [Space] to slow down.',
+        done: c => onRunwayOf('EMK')(c) && c.sim.groundSpeed < 25
+      },
+      {
+        text: 'Taxi to a gate, set the parking brake with [P], and stop the engines with [I].',
+        done: c => c.parkedAt?.code === 'EMK'
+      }
+    ],
+    failures: [tooHard(500 * FPM), offRunway, cargoCare]
   },
   {
     id: 'island-hopper',

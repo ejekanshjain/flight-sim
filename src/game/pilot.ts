@@ -88,9 +88,8 @@ const COLLECTIVE_RATE = 0.6
 const HOLD_ROTOR = 0.85
 const TORQUE_LIMIT = 98
 
-/** Airliners and the bomber land themselves; fighters and light aircraft hand over at 50 ft. */
-export const canAutoland = (sim: FlightSim) =>
-  sim.spec.shape.type === 'airliner' || sim.spec.shape.type === 'bomber'
+/** True when the autopilot can land this aircraft. Others hand over at 50 ft. */
+export const canAutoland = (sim: FlightSim) => sim.spec.autoland
 
 /** Height of the wheels above the runway, or above the ground on the way in over hills. */
 const wheelHeight = (sim: FlightSim, runway: Approach) =>
