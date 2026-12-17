@@ -288,36 +288,23 @@ function runwayPaint(runway: Strip, y: number) {
   return paint
 }
 
-/** Metres from a runway's centreline to the hold line on the taxiways that join it. */
-const holdDistance = (runway: Strip) => runway.width / 2 + (runway.width > 45 ? 45 : 30)
-
 /**
- * Yellow hold lines across every taxiway that joins the main runway: two solid lines on the
+ * Yellow hold lines across every taxiway that joins a runway: two solid lines on the
  * taxiway side and two dashed lines on the runway side.
  */
 function holdPaint(airport: Airport, y: number) {
   const paint: Patch[] = []
-  const runway = airport.runways[0]
-  // The first taxiway runs beside the runway; the rest link the two
-  for (const link of airport.taxiways.slice(1)) {
-    const reach = link.length / 2
-    const start = fromStrip(link, -reach, 0)
-    // Which end of the link lies on the runway
-    const toward = Math.abs(toStrip(runway, start.x, start.z).across) < reach ? -1 : 1
-    const centreline = toward * (reach - link.width / 2)
-    const line = (offset: number) => centreline - toward * (holdDistance(runway) + offset)
-    for (const offset of [2.7, 1.8]) paint.push(mark(link, y, line(offset), 0, 0.45, link.width))
-    for (const offset of [0.9, 0]) {
-      for (let across = -link.width / 2 + 0.45; across < link.width / 2; across += 1.8) {
-        paint.push(mark(link, y, line(offset), across, 0.45, 0.9))
+  // Each hold strip points at its runway, so further along it is nearer the runway
+  for (const hold of airport.holds) {
+    for (const along of [-1.35, -0.45]) paint.push(mark(hold, y, along, 0, 0.45, hold.width))
+    for (const along of [0.45, 1.35]) {
+      for (let across = -hold.width / 2 + 0.45; across < hold.width / 2; across += 1.8) {
+        paint.push(mark(hold, y, along, across, 0.45, 0.9))
       }
     }
   }
   return paint
 }
-
-/** Yellow centreline along a taxiway, painted into its surface. */
-const taxiCentreline = (): Line[] => [{ offset: 0, width: 0.5, color: YELLOW_PAINT }]
 
 /** A stand as a strip along the way an aircraft parks on it. */
 const standLane = (stand: Stand): Strip => ({
@@ -327,16 +314,69 @@ const standLane = (stand: Stand): Strip => ({
   width: 1
 })
 
-/** Yellow taxi lines from the taxiway out to each parking stand, and the stop bars there. */
+// Width in metres of the yellow lines aircraft steer along
+const GUIDE_WIDTH = 0.45
+
+/**
+ * The yellow lines aircraft steer along, from every stand to the runways, as one short
+ * straight piece per step of each line, and the stop bar across each stand.
+ */
 function taxiPaint(airport: Airport, y: number) {
   const paint: Patch[] = []
+  for (const guide of airport.guides) {
+    for (let i = 1; i < guide.length; i++) {
+      const [from, to] = [guide[i - 1], guide[i]]
+      const length = Math.hypot(to.x - from.x, to.z - from.z)
+      if (length < 0.01) continue
+      paint.push({
+        x: (from.x + to.x) / 2,
+        z: (from.z + to.z) / 2,
+        heading: (Math.atan2(to.x - from.x, from.z - to.z) * 180) / Math.PI,
+        // A little overlap closes the notch on the outside of each bend
+        length: length + GUIDE_WIDTH * 0.5,
+        width: GUIDE_WIDTH,
+        y
+      })
+    }
+  }
   for (const stand of [...airport.gates, ...airport.ramps]) {
-    const lane = standLane(stand)
-    paint.push(mark(lane, y, -45, 0, 150, 0.5))
     // Stop bar where the nose wheel parks
-    paint.push({ ...mark(lane, y, 0, 0, 0.6, 9), heading: lane.heading })
+    paint.push(mark(standLane(stand), y, 0, 0, 0.6, 9))
   }
   return paint
+}
+
+/**
+ * A paved blast pad beyond each end of the longer runways, which the flight model treats as
+ * grass, and the yellow chevrons that mark it as not for landing on.
+ */
+function blastPads(airport: Airport, y: number) {
+  const pads: Patch[] = []
+  const chevrons: Patch[] = []
+  if (airport.kind === 'airstrip') return { pads, chevrons }
+  for (const runway of airport.runways) {
+    const deep = runway.width
+    for (const end of [-1, 1]) {
+      const middle = end * (runway.length / 2 + deep / 2)
+      pads.push(mark(runway, y, middle, 0, deep, runway.width))
+      // Each chevron is two bars meeting on the centreline, pointing at the threshold
+      for (let row = 0; row < 3; row++) {
+        const along = end * (runway.length / 2 + deep * (0.2 + row * 0.28))
+        for (const side of [-1, 1]) {
+          const bar = mark(
+            runway,
+            y + 0.05,
+            along,
+            side * runway.width * 0.2,
+            runway.width * 0.5,
+            0.9
+          )
+          chevrons.push({ ...bar, heading: runway.heading + 90 - side * end * 35 })
+        }
+      }
+    }
+  }
+  return { pads, chevrons }
 }
 
 /** White lines on the apron that box in each terminal stand, from the nose back to the tail. */
@@ -630,16 +670,19 @@ export function Airports() {
     const crossing: Patch[] = []
     const shoulders: Patch[] = []
     const taxiways: Patch[] = []
-    const taxiLines: Patch[] = []
     const edgeLines: Patch[] = []
     const aprons: Patch[] = []
     const white: Patch[] = []
     const yellow: Patch[] = []
     for (const airport of AIRPORTS) {
       const y = airport.elevation
-      for (const strip of airport.taxiways) taxiways.push({ ...strip, y: y + 0.07 })
+      for (const strip of [...airport.taxiways, ...airport.pads]) {
+        taxiways.push({ ...strip, y: y + 0.07 })
+      }
       for (const strip of airport.aprons) aprons.push({ ...strip, y: y + 0.07 })
-      for (const strip of airport.taxiways) taxiLines.push({ ...strip, y: y + 0.12 })
+      const blast = blastPads(airport, y + 0.07)
+      shoulders.push(...blast.pads)
+      yellow.push(...blast.chevrons)
       airport.runways.forEach((runway, i) => {
         // Where two runways cross, the main one is drawn over the other
         ;(i === 0 ? runways : crossing).push({ ...runway, y: y + 0.1 })
@@ -667,7 +710,7 @@ export function Airports() {
         },
         { geometry: patchGeometry(runways), material: pavementMaterial('runway', LAYER.runways) }
       ],
-      lines: [...lineOverlays(edgeLines, runwayEdges), ...lineOverlays(taxiLines, taxiCentreline)],
+      lines: lineOverlays(edgeLines, runwayEdges),
       white: patchGeometry(white),
       yellow: patchGeometry(yellow)
     }

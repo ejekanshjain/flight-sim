@@ -955,8 +955,10 @@ export const TREES = buildTrees()
 export const ROADS: [number, number][][] = CITIES.flatMap(city => {
   const airport = AIRPORTS.find(candidate => candidate.code === city.home) ?? AIRPORTS[0]
   const terminal = airport.buildings[0]
-  // Arrive on the landside of the terminal, away from the apron
-  const landside = fromStrip(terminal, 0, -60)
+  // Arrive on the landside of the terminal: the side facing away from the runway
+  const runway = airport.runways[0]
+  const airside = Math.sign(toStrip(terminal, runway.x, runway.z).across) || 1
+  const landside = fromStrip(terminal, 0, -airside * (terminal.width / 2 + 30))
   const village = VILLAGE_SITES.reduce((nearest, site) =>
     Math.hypot(site[0] - city.x, site[1] - city.z) <
     Math.hypot(nearest[0] - city.x, nearest[1] - city.z)
