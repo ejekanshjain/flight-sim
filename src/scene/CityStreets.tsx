@@ -165,7 +165,7 @@ export function CityStreets() {
       list,
       mesh,
       lights,
-      lightMaterial: lightMaterial(0.45, true),
+      lightMaterial: lightMaterial(0.45, true, { carry: 0.5 }),
       beaconGeometry,
       beaconMaterial: lightMaterial(2.2, true)
     }

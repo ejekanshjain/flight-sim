@@ -15,6 +15,7 @@ import {
   HUMP_TAPER_DROP,
   HUMP_TAPER_LENGTH
 } from '../sim/aircraft'
+import { airlinerColours, isAirline, paintAirline, paintFin } from './liveries'
 import { shiny } from './reflections'
 import {
   curveThrough,
@@ -636,9 +637,10 @@ function liveryTexture(shape: AirlinerShape, sharp: boolean) {
   const row = (around: number) => (1 - around) * height
   const at = (metres: number) => (metres / length) * width
   const tall = (metres: number) => (metres / girth) * height
-  ctx.fillStyle = shape.paint
+  const colours = airlinerColours(shape)
+  ctx.fillStyle = colours.paint
   ctx.fillRect(0, 0, width, height)
-  ctx.fillStyle = BELLY
+  ctx.fillStyle = colours.belly
   ctx.fillRect(0, row(0.085), width, height)
   ctx.fillRect(0, 0, width, row(0.915))
 
@@ -658,7 +660,17 @@ function liveryTexture(shape: AirlinerShape, sharp: boolean) {
     return skinTexture(canvas)
   }
   if (shape.livery === 'antonov') antonovLivery(ctx, shape, row)
-  else {
+  else if (isAirline(shape.livery)) {
+    paintAirline(shape.livery, {
+      ctx,
+      shape,
+      length,
+      at,
+      row,
+      alongScale: width / length,
+      aroundScale: height / girth
+    })
+  } else {
     // The fin's colour sweeps down the rear fuselage, further forward toward the belly,
     // behind a paler pinstripe
     const sweep = (shift: number, color: string) => {
@@ -753,8 +765,37 @@ function liveryTexture(shape: AirlinerShape, sharp: boolean) {
   return skinTexture(canvas)
 }
 
-/** Paints a fin: the airline's colour with two paler bands sweeping up it. */
-function finTexture(shape: AirlinerShape) {
+/**
+ * Paints a fin. An airline's tail is drawn as it looks from the side, then stretched row by
+ * row to fit the fin's skin, which runs from the leading edge to the trailing edge at every
+ * height. Other fins take their own colour with two paler bands sweeping up them.
+ */
+function finTexture(shape: AirlinerShape, stations: SurfaceStation[]) {
+  if (isAirline(shape.livery)) {
+    const [foot, tip] = [stations[0].y, stations[stations.length - 1].y]
+    const front = Math.min(...stations.map(station => station.z))
+    const back = Math.max(...stations.map(station => station.z + station.chord))
+    const tall = 512
+    const scale = tall / (tip - foot)
+    const wide = Math.ceil((back - front) * scale)
+    const side = paintCanvas(wide, tall)
+    paintFin(shape.livery, side.ctx, wide, tall)
+    const { canvas, ctx } = paintCanvas(256, tall)
+    for (let row = 0; row < tall; row++) {
+      // The fin's leading edge and chord at this row's height
+      const y = tip - (row + 0.5) / scale
+      const above = Math.max(
+        1,
+        stations.findIndex(station => station.y >= y)
+      )
+      const [low, high] = [stations[above - 1], stations[above]]
+      const share = (y - low.y) / (high.y - low.y || 1)
+      const lead = low.z + (high.z - low.z) * share
+      const chord = low.chord + (high.chord - low.chord) * share
+      ctx.drawImage(side.canvas, (lead - front) * scale, row, chord * scale, 1, 0, row, 256, 1)
+    }
+    return skinTexture(canvas)
+  }
   const { canvas, ctx } = paintCanvas(256, 256)
   ctx.fillStyle = shape.accent
   ctx.fillRect(0, 0, 256, 256)
@@ -1333,6 +1374,7 @@ export function airlinerParts(shape: AirlinerShape, sharp = true) {
   const sides: (1 | -1)[] = [-1, 1]
   const paint = { roughness: 0.38, metalness: 0.1 }
   return {
+    colours: airlinerColours(shape),
     fuselage: fuselageGeometry(shape),
     skin: shiny(new MeshStandardMaterial({ map: liveryTexture(shape, sharp), ...paint }), 0.5),
     fairing: fairingGeometry(shape),
@@ -1343,7 +1385,7 @@ export function airlinerParts(shape: AirlinerShape, sharp = true) {
     stabRootZ: stabZ,
     stabs: sides.map(side => surfaceGeometry(stab, { side })),
     fin: surfaceGeometry(fin, { caps: 'tip' }),
-    finSkin: shiny(new MeshStandardMaterial({ map: finTexture(shape), ...paint }), 0.5),
+    finSkin: shiny(new MeshStandardMaterial({ map: finTexture(shape, fin), ...paint }), 0.5),
     hump: shape.hump ? humpGeometry(shape.hump) : null,
     humpSkin: shape.hump
       ? shiny(new MeshStandardMaterial({ map: humpTexture(shape), ...paint }), 0.5)

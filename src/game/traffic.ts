@@ -39,10 +39,12 @@ const flat = new Vector3()
 const yaw = new Quaternion()
 const tilt = new Quaternion()
 
-function shapeOf(id: string, accent: string): AirlinerShape {
+type Livery = NonNullable<AirlinerShape['livery']>
+
+function shapeOf(id: string, livery: Livery): AirlinerShape {
   const spec = HANGAR.find(candidate => candidate.id === id)
   if (spec?.shape.type !== 'airliner') throw new Error(`No airliner called ${id} in the hangar`)
-  return { ...spec.shape, accent }
+  return { ...spec.shape, livery }
 }
 
 const gearHeightOf = (id: string) => {
@@ -134,18 +136,18 @@ export class Traffic {
       'NGT',
       'CVY'
     ].map(at)
-    const routes: [string, string, Airport, Strip, Airport, Strip][] = [
-      ['a321', '#b3261e', coral, coral.runways[1], azure, azure.runways[0]],
-      ['b737', '#e08a1c', azure, azure.runways[0], ridge, ridge.runways[0]],
-      ['a321', '#2f7d4f', coral, coral.runways[1], skerry, skerry.runways[0]],
-      ['b737', '#5a3d8a', east, east.runways[0], coral, coral.runways[0]],
-      ['a321', '#1c7a8a', north, north.runways[0], azure, azure.runways[0]],
-      ['b737', '#8a1c5a', east, east.runways[0], cape, cape.runways[0]],
-      ['a321', '#c2a01e', north, north.runways[0], east, east.runways[0]]
+    const routes: [string, Livery, Airport, Strip, Airport, Strip][] = [
+      ['a321', 'qantas', coral, coral.runways[1], azure, azure.runways[0]],
+      ['b737', 'american', azure, azure.runways[0], ridge, ridge.runways[0]],
+      ['a321', 'indigo', coral, coral.runways[1], skerry, skerry.runways[0]],
+      ['b737', 'qatar', east, east.runways[0], coral, coral.runways[0]],
+      ['a321', 'airindia', north, north.runways[0], azure, azure.runways[0]],
+      ['b737', 'qantas', east, east.runways[0], cape, cape.runways[0]],
+      ['a321', 'delta', north, north.runways[0], east, east.runways[0]]
     ]
-    routes.forEach(([id, accent, from, fromRunway, to, toRunway], i) => {
+    routes.forEach(([id, livery, from, fromRunway, to, toRunway], i) => {
       const gear = gearHeightOf(id)
-      const craft = this.craft(id, accent)
+      const craft = this.craft(id, livery)
       this.flying.push(craft)
       this.flights.push({
         craft,
@@ -156,7 +158,7 @@ export class Traffic {
     })
 
     // Park airliners at the outer gates, leaving the middle gates for the player
-    const liveries = ['#b3261e', '#2f7d4f', '#e08a1c', '#5a3d8a', '#1c3f7a']
+    const liveries: Livery[] = ['qantas', 'indigo', 'american', 'airindia', 'qatar', 'delta']
     for (const airport of AIRPORTS) {
       if (airport.kind === 'airstrip') continue
       const middle = Math.floor(airport.gates.length / 2)
@@ -220,9 +222,9 @@ export class Traffic {
     }
   }
 
-  private craft(id: string, accent: string): OtherAircraft {
+  private craft(id: string, livery: Livery): OtherAircraft {
     return {
-      shape: shapeOf(id, accent),
+      shape: shapeOf(id, livery),
       gearHeight: gearHeightOf(id),
       position: new Vector3(),
       orientation: new Quaternion(),

@@ -9,15 +9,17 @@ import { airlinerParts } from './airliner'
 const QUARTER_TURN = Math.PI / 2
 const DARK = new MeshStandardMaterial({ color: '#1e2226', roughness: 0.6 })
 const METAL = new MeshStandardMaterial({ color: '#d6dade', roughness: 0.3, metalness: 0.8 })
-const BELLY = new MeshStandardMaterial({ color: '#c3c8cd', roughness: 0.45 })
 
 /** Builds a complete airliner as one object, for aircraft the player does not fly. */
 function buildAirliner(craft: OtherAircraft) {
   const { shape } = craft
   const { wing, radius } = shape
   const parts = airlinerParts(shape, false)
-  const paint = new MeshStandardMaterial({ color: shape.paint, roughness: 0.4, metalness: 0.1 })
-  const accent = new MeshStandardMaterial({ color: shape.accent, roughness: 0.45 })
+  const { colours } = parts
+  const paint = new MeshStandardMaterial({ color: colours.paint, roughness: 0.4, metalness: 0.1 })
+  const accent = new MeshStandardMaterial({ color: colours.winglet, roughness: 0.45 })
+  const cowl = new MeshStandardMaterial({ color: colours.cowl, roughness: 0.4 })
+  const belly = new MeshStandardMaterial({ color: colours.belly, roughness: 0.45 })
   const aircraft = new Group()
   const add = (mesh: Mesh, parent: Group = aircraft) => {
     mesh.castShadow = true
@@ -26,7 +28,7 @@ function buildAirliner(craft: OtherAircraft) {
   }
   add(new Mesh(parts.fuselage.nose, parts.skin))
   add(new Mesh(parts.fuselage.body, parts.skin))
-  add(new Mesh(parts.fairing, wing.y > 0 ? paint : BELLY))
+  add(new Mesh(parts.fairing, wing.y > 0 ? paint : belly))
   if (parts.hump && parts.humpSkin) add(new Mesh(parts.hump, parts.humpSkin))
 
   parts.wings.forEach((geometry, side) => {
@@ -45,14 +47,14 @@ function buildAirliner(craft: OtherAircraft) {
       engine.position.set(x * sign, shape.engineY, z)
       const { turbofan, turboprop } = parts
       if (turbofan && parts.fanSkin) {
-        add(new Mesh(turbofan.cowl, paint), engine)
+        add(new Mesh(turbofan.cowl, cowl), engine)
         add(new Mesh(turbofan.lip, METAL), engine)
         add(new Mesh(turbofan.fan, parts.fanSkin), engine)
         add(new Mesh(turbofan.core, DARK), engine)
         add(new Mesh(parts.pylons[k], paint), engine)
       }
       if (turboprop) {
-        add(new Mesh(turboprop.nacelle, paint), engine)
+        add(new Mesh(turboprop.nacelle, cowl), engine)
         add(new Mesh(turboprop.spinner, paint), engine)
       }
       aircraft.add(engine)

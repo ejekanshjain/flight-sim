@@ -61,7 +61,7 @@ function townLights() {
 /** City, road, and house lights. They fade in at dusk and are hidden by day. */
 export function TownLights() {
   const geometry = useMemo(() => pointsGeometry(townLights()), [])
-  const material = useMemo(() => lightMaterial(1.1, true), [])
+  const material = useMemo(() => lightMaterial(1.1, true, { carry: 0.5 }), [])
   useFrame(() => {
     material.visible = nightUniform.value > 0.01
   })

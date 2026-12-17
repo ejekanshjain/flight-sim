@@ -287,9 +287,11 @@ const drawingSize = new Vector2()
 
 /** Runway, approach, taxiway, and glide path lights at every airport. */
 export function RunwayLights() {
-  const material = useMemo(() => lightMaterial(1.5, false, true), [])
-  const papiMaterial = useMemo(() => lightMaterial(2.6, false, true), [])
-  const nightMaterial = useMemo(() => lightMaterial(0.9, true, true), [])
+  // Runway lights are the brightest on the field: they glow at night and carry for miles,
+  // while the taxiway and apron lights fade with distance
+  const material = useMemo(() => lightMaterial(1.2, false, { bold: true, shine: [0.95, 1.5] }), [])
+  const papiMaterial = useMemo(() => lightMaterial(2, false, { bold: true, shine: [1, 1.5] }), [])
+  const nightMaterial = useMemo(() => lightMaterial(0.8, true, { carry: 0.3, shine: [1, 0.9] }), [])
   const steady = useMemo(() => pointsGeometry(steadyLights()), [])
   const taxi = useMemo(() => pointsGeometry(taxiLights()), [])
   const units = useMemo(papiUnits, [])

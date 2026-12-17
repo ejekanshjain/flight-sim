@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, ShaderMaterial } from 'three'
+import { BufferAttribute, BufferGeometry, ShaderMaterial, Vector2 } from 'three'
 import { fogUniform, nightUniform } from './atmosphere'
 import {
   LOG_DEPTH_FRAGMENT,
@@ -17,6 +17,7 @@ const VERTEX = /* glsl */ `
   uniform float scale;
   uniform float size;
   uniform float night;
+  uniform float carry;
   uniform float fogDensity;
   varying vec3 vColor;
   varying float vFade;
@@ -29,7 +30,7 @@ const VERTEX = /* glsl */ `
     float glare = 1.0 + night * 0.9;
     float natural = size * aim.w * glare * scale / max(distance, 1.0);
     #ifdef BOLD
-      gl_PointSize = clamp(natural, 2.5 + night * 1.5, 18.0 + night * 14.0);
+      gl_PointSize = clamp(natural, 2.2 + night * 2.3, 12.0 + night * 9.0);
     #else
       gl_PointSize = clamp(natural, 3.0 + night, 14.0 + night * 10.0);
     #endif
@@ -39,11 +40,14 @@ const VERTEX = /* glsl */ `
     // By day a light smaller than its dot fades instead of being drawn oversized, so rows of
     // distant lights do not sparkle as the view moves. At night they stay bright points.
     float coverage = clamp(natural / gl_PointSize, 0.0, 1.0);
+    // At night a far light keeps this share of its brightness, so runway lights outshine the
+    // town and taxiway lights around them from a long way off
+    float far = mix(coverage, 1.0, carry);
     #ifdef BOLD
       // High-intensity lights carry further by day
-      vFade *= mix(sqrt(coverage), 1.0, night);
+      vFade *= mix(coverage * 0.8, far, night);
     #else
-      vFade *= mix(coverage * coverage, 1.0, night);
+      vFade *= mix(coverage * coverage, far, night);
     #endif
     // A light with a beam shows only from in front of it
     if (dot(aim.xyz, aim.xyz) > 0.0) {
@@ -59,6 +63,7 @@ const VERTEX = /* glsl */ `
 
 const FRAGMENT = /* glsl */ `
   uniform float night;
+  uniform vec2 shine;
   varying vec3 vColor;
   varying float vFade;
   ${LOG_DEPTH_FRAGMENT_PARS}
@@ -72,20 +77,28 @@ const FRAGMENT = /* glsl */ `
     float alpha = mix(core, max(smoothstep(0.22, 0.08, d), halo), night) * vFade * step(0.01, vColor.r + vColor.g + vColor.b);
     if (alpha < 0.02) discard;
     vec3 lamp = mix(vColor, vec3(1.0), smoothstep(0.25, 0.0, d) * 0.6);
-    #ifdef BOLD
-      // Brighter than white, so the glow pass makes them shine by day and blaze at night
-      lamp *= 1.5 + night * 0.9;
-    #endif
+    // Above 1, the glow pass makes a light shine
+    lamp *= mix(shine.x, shine.y, night);
     gl_FragColor = vec4(lamp, alpha);
   }
 `
 
+/** How a light carries: see `lightMaterial`. */
+type LightOptions = {
+  /** A high-intensity light, such as a runway light, which shows from further off by day. */
+  bold?: boolean
+  /** Share of its brightness the light keeps at night once it is too far to fill its dot. */
+  carry?: number
+  /** Brightness by day and by night. Above 1 the light glows when the glow setting is on. */
+  shine?: [day: number, night: number]
+}
+
 /**
  * Point sprite material for small lights that keep a minimum size on screen.
- * `size` is the light's glare in metres. Night-only lights fade out by day. Bold lights are
- * high-intensity ones, such as runway lights: they show from further off by day and glow.
+ * `size` is the light's glare in metres. Night-only lights fade out by day.
  */
-export function lightMaterial(size = 0.9, nightOnly = false, bold = false) {
+export function lightMaterial(size = 0.9, nightOnly = false, options: LightOptions = {}) {
+  const { bold = false, carry = 1, shine = [1, 1] } = options
   return new ShaderMaterial({
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
@@ -93,6 +106,8 @@ export function lightMaterial(size = 0.9, nightOnly = false, bold = false) {
       scale: pointScale,
       size: { value: size },
       night: nightUniform,
+      carry: { value: carry },
+      shine: { value: new Vector2(...shine) },
       fogDensity: fogUniform
     },
     defines: { ...(nightOnly ? { NIGHT_ONLY: '' } : {}), ...(bold ? { BOLD: '' } : {}) },

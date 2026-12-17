@@ -162,9 +162,19 @@ export type AirlinerShape = {
   tailplaneY?: number
   /**
    * Paint beyond the plain scheme: the BelugaXL's whale face, with eyes on the hump and a
-   * smile along the cockpit windows, or Antonov's cheatline and titles.
+   * smile along the cockpit windows, Antonov's cheatline and titles, or an airline's colours.
    */
-  livery?: 'whale' | 'antonov'
+  livery?:
+    | 'whale'
+    | 'antonov'
+    | 'emirates'
+    | 'qatar'
+    | 'qantas'
+    | 'american'
+    | 'airindia'
+    | 'indigo'
+    | 'delta'
+    | 'swiss'
   /** A freighter has no cabin windows along its sides. */
   freighter?: boolean
   paint: string
@@ -1026,6 +1036,7 @@ const A321 = airliner({
   shape: {
     type: 'airliner',
     family: 'a320',
+    livery: 'delta',
     radius: 1.98,
     tall: 1.05,
     noseZ: -20.8,
@@ -1094,6 +1105,7 @@ const ATR72 = airliner({
   shape: {
     type: 'airliner',
     family: 'atr',
+    livery: 'swiss',
     radius: 1.43,
     tall: 1,
     noseZ: -12.8,
@@ -1149,6 +1161,7 @@ const B737 = airliner({
   shape: {
     type: 'airliner',
     family: 'b737',
+    livery: 'american',
     radius: 1.88,
     tall: 1,
     noseZ: -17.4,
@@ -1205,6 +1218,7 @@ const B787 = airliner({
   shape: {
     type: 'airliner',
     family: 'b787',
+    livery: 'airindia',
     radius: 2.95,
     tall: 1,
     noseZ: -27.5,
@@ -1262,6 +1276,7 @@ const A350 = airliner({
   shape: {
     type: 'airliner',
     family: 'a350',
+    livery: 'qatar',
     radius: 2.98,
     tall: 1.02,
     noseZ: -35,
@@ -1469,6 +1484,7 @@ const B777 = airliner({
   shape: {
     type: 'airliner',
     family: 'b777',
+    livery: 'emirates',
     radius: 3.1,
     tall: 1,
     noseZ: -36.2,
