@@ -22,15 +22,35 @@ import {
   type BomberShape,
   finRoot,
   type HelicopterShape,
-  HUMP_TAPER,
-  HUMP_TAPER_DROP,
-  HUMP_TAPER_LENGTH,
   type RotorSpec,
   type Shape,
   type ShuttleShape,
   tailplaneHeight
 } from '../sim/aircraft'
+import { airlinerParts, bladeGeometry } from './airliner'
 import { useDisposal } from './dispose'
+import { shiny } from './reflections'
+import {
+  type ChineSection,
+  chinedLoft,
+  foilPlate,
+  type Hinge,
+  hingedSurface,
+  latheGeometry,
+  loftGeometry,
+  mirrored,
+  type Outline,
+  plateGeometry,
+  roundedTip,
+  type Section,
+  type SurfaceStation,
+  sectionAt,
+  smoothSections,
+  surfaceGeometry,
+  thickWingGeometry,
+  type WingStation,
+  wingGeometry
+} from './shapes'
 
 const QUARTER_TURN = Math.PI / 2
 const UP = new Vector3(0, 1, 0)
@@ -46,7 +66,14 @@ const LOOKING_OUT = 0.5
 // Colours the paint burns to after a crash on land
 const SOOT = new Color('#3a3733')
 
-type Paint = Record<'body' | 'accent' | 'dark' | 'glass' | 'red' | 'green', MeshStandardMaterial>
+type Paint = Record<
+  'body' | 'accent' | 'dark' | 'glass' | 'metal' | 'red' | 'green',
+  MeshStandardMaterial
+>
+
+/** How far the paint has burnt black, from 0 to 0.85, within a second of a crash on land. */
+const burnt = () =>
+  game.wreck.active && game.sim.crash !== 'water' ? Math.min(1, game.wreck.time * 1.5) * 0.85 : 0
 
 /** Shared by every aircraft model: its materials, and the parts it breaks into. */
 type Airframe = {
@@ -69,10 +96,14 @@ function useAirframe(spec: AircraftSpec, body: string, accent: string): Airframe
   )
   const paint = useMemo<Paint>(
     () => ({
-      body: new MeshStandardMaterial({ roughness: 0.4, metalness: 0.1 }),
-      accent: new MeshStandardMaterial({ roughness: 0.45, metalness: 0.1 }),
+      body: shiny(new MeshStandardMaterial({ roughness: 0.4, metalness: 0.1 }), 0.45),
+      accent: shiny(new MeshStandardMaterial({ roughness: 0.45, metalness: 0.1 }), 0.45),
       dark: new MeshStandardMaterial({ roughness: 0.6 }),
-      glass: new MeshStandardMaterial({ color: '#16252f', roughness: 0.08, metalness: 0.6 }),
+      glass: shiny(
+        new MeshStandardMaterial({ color: '#0d161d', roughness: 0.06, metalness: 0.85 })
+      ),
+      // Bare polished metal: intake lips, oleos, and natural-metal skins
+      metal: shiny(new MeshStandardMaterial({ color: '#d6dade', roughness: 0.2, metalness: 1 })),
       red: new MeshStandardMaterial({
         color: '#ff2a1a',
         emissive: '#ff2a1a',
@@ -117,10 +148,9 @@ function useAirframe(spec: AircraftSpec, body: string, accent: string): Airframe
         part?.quaternion.identity()
       })
     }
-    // Paint burns black within a second of a crash on land
-    const burnt = wreck.active && sim.crash !== 'water' ? Math.min(1, wreck.time * 1.5) * 0.85 : 0
+    const soot = burnt()
     for (const key of ['body', 'accent', 'dark'] as const) {
-      paint[key].color.copy(colors[key]).lerp(SOOT, burnt)
+      paint[key].color.copy(colors[key]).lerp(SOOT, soot)
     }
   })
   return { root, parts, paint, spec }
@@ -165,16 +195,25 @@ function Strut(props: {
   )
 }
 
-/** Wheel with its axle across the aircraft, centred on `position`. */
+// Wheel hubs, shared by every aircraft
+const HUB = new MeshStandardMaterial({ color: '#b9bec4', roughness: 0.45, metalness: 0.5 })
+
+/** Wheel with its axle across the aircraft, centred on `position`: a tyre around a hub. */
 function Wheel(props: {
   position: [number, number, number]
   radius: number
   material: MeshStandardMaterial
 }) {
+  const { radius } = props
   return (
-    <mesh castShadow material={props.material} position={props.position} rotation-z={QUARTER_TURN}>
-      <cylinderGeometry args={[props.radius, props.radius, props.radius * 0.6, 16]} />
-    </mesh>
+    <group position={props.position} rotation-z={QUARTER_TURN}>
+      <mesh castShadow material={props.material}>
+        <cylinderGeometry args={[radius, radius, radius * 0.62, 20]} />
+      </mesh>
+      <mesh material={HUB}>
+        <cylinderGeometry args={[radius * 0.52, radius * 0.52, radius * 0.66, 14]} />
+      </mesh>
+    </group>
   )
 }
 
@@ -209,13 +248,189 @@ export function Aircraft() {
 
 type PropellerShape = Extract<Shape, { type: 'propeller' }>
 
+/** A moving panel on its hinge. `panel` takes the group to turn about X. */
+function Hinged(props: { hinge: Hinge; material: Material; panel: (group: Group | null) => void }) {
+  return (
+    <group position={props.hinge.position} quaternion={props.hinge.quaternion}>
+      <group ref={props.panel}>
+        <mesh castShadow material={props.material} geometry={props.hinge.geometry} />
+      </group>
+    </group>
+  )
+}
+
+/** Body sections `by` metres bigger all round, for glass and stripes that lie on the skin. */
+const grown = (sections: Section[], by: number): Section[] =>
+  sections.map(([z, half, top, bottom, square]) => [z, half + by, top + by, bottom - by, square])
+
+/** Both sides of a body between two angles round from the belly, as [from, to] bands. */
+const bothSides = (from: number, to: number): [number, number][] => [
+  [from, to],
+  [Math.PI * 2 - to, Math.PI * 2 - from]
+]
+
 /**
- * Single-engine propeller aircraft sized from its specification: high or low wing,
- * fixed or retractable gear. The nose points along -Z, matching the flight model.
+ * Geometry for a light single like the Cessna 172, sized from its specification: a cabin
+ * under a high wing, a tapering tail cone, and a swept fin.
+ */
+function lightSingleParts(spec: AircraftSpec, shape: PropellerShape) {
+  const r = shape.cabinRadius
+  const { noseZ: nose, tailZ: tail, wingY } = shape
+  const halfSpan = spec.wingSpan / 2
+  // The cabin sits under the wing: its roof is the wing's underside
+  const roof = shape.highWing ? wingY - 0.02 : r * 1.25
+  const cabinFront = nose + 1.95
+  const cabinBack = cabinFront + 1.05
+  const body = smoothSections(
+    [
+      [nose + 0.12, r * 0.55, r * 0.32, -r * 0.65, 2.5],
+      [nose + 0.35, r * 0.8, r * 0.58, -r * 0.9, 2.8],
+      [nose + 1.05, r * 0.9, r * 0.68, -r, 3],
+      [nose + 1.2, r * 0.92, r * 0.71, -r, 3.1],
+      [cabinFront, r * 0.97, roof, -r, 3.4],
+      [cabinBack, r * 0.94, roof, -r * 0.97, 3.4],
+      [cabinBack + 0.8, r * 0.76, roof * 0.76, -r * 0.8, 2.9],
+      [cabinBack + 2.05, r * 0.48, roof * 0.54, -r * 0.48, 2.4],
+      [tail - 1, r * 0.23, roof * 0.42, -r * 0.1, 2.2],
+      [tail - 0.05, r * 0.06, roof * 0.34, r * 0.2, 2]
+    ],
+    2
+  )
+  const glass = grown(body, 0.012)
+  const top = Math.PI
+  // The wing: constant chord inboard, tapered outboard, with a little washout
+  const rootChord = spec.chord * 1.09
+  const tipChord = spec.chord * 0.76
+  const wingZ = cabinFront - 0.08
+  const taperFrom = halfSpan * 0.46
+  const wingAt = (x: number): SurfaceStation => {
+    const out = Math.max(0, (x - taperFrom) / (halfSpan - taperFrom))
+    return {
+      x,
+      y: x * Math.sin(shape.dihedral),
+      z: wingZ + out * rootChord * 0.08,
+      chord: rootChord + (tipChord - rootChord) * out,
+      thick: 0.12,
+      twist: -0.04 * out
+    }
+  }
+  const tipStation = wingAt(halfSpan - 0.12)
+  const wing = [0, r * 0.8, taperFrom, halfSpan * 0.75, halfSpan - 0.12].map(wingAt)
+  /** A trailing-edge panel between two distances out: a flap or an aileron. */
+  const panel = (from: number, to: number, side: 1 | -1) =>
+    hingedSurface(
+      [from, to].map(x => {
+        const at = wingAt(x)
+        const chord = at.chord * 0.27
+        return { ...at, z: at.z + at.chord - chord * 1.02, chord, thick: 0.13, twist: 0 }
+      }),
+      { side }
+    )
+  // The fin and rudder lean back; the tailplane carries the elevator
+  const finRoot = roof * 0.36
+  const finZ = tail - 1.5
+  const finTop = finRoot + shape.finHeight
+  const fin: SurfaceStation[] = [
+    { x: 0, y: finRoot - 0.05, z: finZ - 1.1, chord: 2.1, thick: 0.04 },
+    { x: 0, y: finRoot + 0.16, z: finZ - 0.3, chord: 1.36, thick: 0.08 },
+    { x: 0, y: finTop, z: finZ + 0.78, chord: 0.5, thick: 0.08 },
+    { x: 0, y: finTop + 0.05, z: finZ + 0.86, chord: 0.36, thick: 0.05 }
+  ]
+  const rudder: SurfaceStation[] = [
+    { x: 0, y: finRoot - 0.1, z: finZ + 1.02, chord: 0.52, thick: 0.1 },
+    { x: 0, y: finTop, z: finZ + 1.26, chord: 0.36, thick: 0.1 }
+  ]
+  const stabHalf = shape.tailSpan / 2
+  const stab = (side: 1 | -1) =>
+    surfaceGeometry(
+      [
+        { x: 0, y: 0, z: tail - 1.25, chord: 0.78, thick: 0.09 },
+        { x: stabHalf, y: 0, z: tail - 1.02, chord: 0.5, thick: 0.09 },
+        { x: stabHalf + 0.05, y: 0, z: tail - 0.96, chord: 0.36, thick: 0.06 }
+      ],
+      { side }
+    )
+  const elevator = (side: 1 | -1) =>
+    hingedSurface(
+      [
+        { x: 0.06, y: 0, z: tail - 0.5, chord: 0.46, thick: 0.1 },
+        { x: stabHalf, y: 0, z: tail - 0.55, chord: 0.36, thick: 0.1 }
+      ],
+      { side }
+    )
+  const sides: (1 | -1)[] = [-1, 1]
+  return {
+    wingZ,
+    rootChord,
+    finTop,
+    finZ,
+    cabinFront,
+    cabinBack,
+    body: loftGeometry(body, nose + 0.12, tail - 0.05),
+    // Paint along the flanks: a broad band and a pinstripe above it
+    stripes: [
+      ...bothSides(1.2, 1.42).map(arc =>
+        loftGeometry(grown(body, 0.006), nose + 0.3, tail - 0.6, arc, 6)
+      ),
+      ...bothSides(1.5, 1.56).map(arc =>
+        loftGeometry(grown(body, 0.006), nose + 0.3, tail - 0.9, arc, 3)
+      )
+    ],
+    glass: [
+      // Windscreen, wrapping up over the cowl to the wing
+      loftGeometry(glass, nose + 1.24, cabinFront - 0.04, [top - 1.2, top + 1.2], 20),
+      ...bothSides(top - 1.36, top - 0.42).flatMap(arc => [
+        loftGeometry(glass, cabinFront + 0.06, cabinBack - 0.06, arc, 8),
+        loftGeometry(glass, cabinBack + 0.06, cabinBack + 0.7, arc, 8)
+      ]),
+      // Rear window over the baggage bay
+      loftGeometry(glass, cabinBack + 0.12, cabinBack + 0.72, [top - 0.3, top + 0.3], 8)
+    ],
+    wings: sides.map(side =>
+      surfaceGeometry([...wing, ...roundedTip(tipStation)], { side, camber: 0.03 })
+    ),
+    flaps: sides.map(side => panel(r * 1.05, halfSpan * 0.47, side)),
+    ailerons: sides.map(side => panel(halfSpan * 0.49, halfSpan * 0.93, side)),
+    fin: surfaceGeometry(fin),
+    rudder: hingedSurface(rudder),
+    stabs: sides.map(stab),
+    elevators: sides.map(elevator),
+    spinner: latheGeometry(
+      [
+        [0.001, -0.3],
+        [0.07, -0.26],
+        [0.14, -0.12],
+        [0.17, 0.06],
+        [0.17, 0.14]
+      ],
+      16
+    ),
+    blade: bladeGeometry(shape.propRadius),
+    // A streamlined cover over each wheel
+    pant: latheGeometry(
+      [
+        [0.001, -0.42],
+        [0.1, -0.34],
+        [0.2, -0.1],
+        [0.2, 0.1],
+        [0.1, 0.42],
+        [0.001, 0.62]
+      ],
+      14
+    )
+  }
+}
+
+/**
+ * Light single-engine propeller aircraft sized from its specification, in the shape of a
+ * Cessna 172: high or low wing, fixed or retractable gear. The nose points along -Z,
+ * matching the flight model.
  */
 function PropellerModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerShape }) {
   const airframe = useAirframe(spec, shape.paint, shape.accent)
   const { paint } = airframe
+  const built = useMemo(() => lightSingleParts(spec, shape), [spec, shape])
+  useDisposal(built)
   const disc = useMemo(
     () =>
       new MeshStandardMaterial({
@@ -227,6 +442,7 @@ function PropellerModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerS
       }),
     []
   )
+  useDisposal(disc)
   const propeller = useRef<Group>(null)
   const blades = useRef<Group>(null)
   const blur = useRef<Group>(null)
@@ -235,14 +451,11 @@ function PropellerModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerS
   const noseGear = useRef<Group>(null)
   const leftGear = useRef<Group>(null)
   const rightGear = useRef<Group>(null)
-  const leftFlap = useRef<Group>(null)
-  const rightFlap = useRef<Group>(null)
-  const leftAileron = useRef<Group>(null)
-  const rightAileron = useRef<Group>(null)
-  const leftBrake = useRef<Group>(null)
-  const rightBrake = useRef<Group>(null)
-  const elevator = useRef<Group>(null)
-  const rudder = useRef<Group>(null)
+  const flaps = useRef<(Group | null)[]>([])
+  const ailerons = useRef<(Group | null)[]>([])
+  const brakes = useRef<(Group | null)[]>([])
+  const elevators = useRef<(Group | null)[]>([])
+  const rudder = useRef<Group | null>(null)
 
   useFrame(({ clock }, delta) => {
     const { sim, pilot, wreck } = game
@@ -268,263 +481,205 @@ function PropellerModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerS
       if (rightGear.current) rightGear.current.rotation.z = -retract
     }
     const flap = sim.flapPosition * FLAP_TRAVEL
-    if (leftFlap.current) leftFlap.current.rotation.x = flap
-    if (rightFlap.current) rightFlap.current.rotation.x = flap
-    if (leftAileron.current) leftAileron.current.rotation.x = c.roll * AILERON_TRAVEL
-    if (rightAileron.current) rightAileron.current.rotation.x = -c.roll * AILERON_TRAVEL
     const airbrake = -sim.speedBrakePosition * AIRBRAKE_TRAVEL
-    if (leftBrake.current) leftBrake.current.rotation.x = airbrake
-    if (rightBrake.current) rightBrake.current.rotation.x = airbrake
-    if (elevator.current) elevator.current.rotation.x = -(c.pitch + c.trim * 0.3) * ELEVATOR_TRAVEL
-    if (rudder.current) rudder.current.rotation.y = c.yaw * RUDDER_TRAVEL
+    for (const side of [0, 1]) {
+      const roll = c.roll * AILERON_TRAVEL * (side === 1 ? -1 : 1)
+      const [flapPanel, aileron, brake] = [flaps, ailerons, brakes].map(set => set.current[side])
+      if (flapPanel) flapPanel.rotation.x = flap
+      if (aileron) aileron.rotation.x = roll
+      if (brake) brake.rotation.x = airbrake
+      const elevator = elevators.current[side]
+      if (elevator) elevator.rotation.x = -(c.pitch + c.trim * 0.3) * ELEVATOR_TRAVEL
+    }
+    if (rudder.current) rudder.current.rotation.x = c.yaw * RUDDER_TRAVEL
   })
 
   const radius = shape.cabinRadius
-  const cabinFront = shape.noseZ + 0.9
-  const cabinBack = 0.6
   const halfSpan = spec.wingSpan / 2
-  const chord = spec.chord
   const [nose, leftMain, rightMain] = spec.contactPoints.map(point => point.position)
   const wheel = 0.21
 
-  /** Gear leg from a mount on the airframe down to its wheel. It swings around the mount. */
+  /**
+   * Gear leg from a mount on the airframe down to its wheel, under a streamlined cover. It
+   * swings around the mount to retract.
+   */
   const leg = (
     mount: [number, number, number],
     wheelBottom: Vector3,
     ref: RefObject<Group | null>,
     size: number
-  ) => (
-    <group ref={ref} position={mount}>
-      <Strut
-        from={[0, 0, 0]}
-        to={[wheelBottom.x - mount[0], wheelBottom.y + size - mount[1], wheelBottom.z - mount[2]]}
-        radius={0.045}
-        material={paint.dark}
-      />
-      <Wheel
-        position={[
-          wheelBottom.x - mount[0],
-          wheelBottom.y + size - mount[1],
-          wheelBottom.z - mount[2]
-        ]}
-        radius={size}
-        material={paint.dark}
-      />
-    </group>
-  )
+  ) => {
+    const hub: [number, number, number] = [
+      wheelBottom.x - mount[0],
+      wheelBottom.y + size - mount[1],
+      wheelBottom.z - mount[2]
+    ]
+    return (
+      <group ref={ref} position={mount}>
+        <Strut from={[0, 0, 0]} to={hub} radius={0.045} material={paint.body} />
+        <Wheel position={hub} radius={size} material={paint.dark} />
+        {!spec.retractableGear && (
+          <mesh
+            castShadow
+            material={paint.body}
+            geometry={built.pant}
+            position={[hub[0], hub[1] + size * 0.32, hub[2]]}
+            scale={[size * 3.2, size * 5, size * 3.9]}
+          />
+        )}
+      </group>
+    )
+  }
   /** Height of the wing's underside at a distance from the centreline. */
   const underWing = (x: number) => shape.wingY + Math.abs(x) * Math.sin(shape.dihedral) - 0.09
   const mainLeg = (bottom: Vector3, ref: RefObject<Group | null>) =>
     shape.highWing
-      ? leg([Math.sign(bottom.x) * radius * 0.7, -radius * 0.75, bottom.z], bottom, ref, wheel)
+      ? leg([Math.sign(bottom.x) * radius * 0.7, -radius * 0.8, bottom.z], bottom, ref, wheel)
       : leg([bottom.x, underWing(bottom.x), bottom.z], bottom, ref, wheel)
 
-  const wing = (side: 1 | -1) => (
-    <>
-      <group position={[0, shape.wingY, 0.15]} rotation-z={shape.dihedral * side}>
-        {/* A flattened cylinder on its side gives the wing rounded leading and trailing edges */}
-        <mesh
-          castShadow
-          material={paint.body}
-          position={[(halfSpan / 2 + 0.05) * side, 0, 0]}
-          rotation-z={QUARTER_TURN}
-          scale={[0.11, 1, 1]}
-        >
-          <cylinderGeometry args={[chord / 2, chord / 2, halfSpan - 0.1, 20]} />
-        </mesh>
-        <mesh
-          castShadow
-          material={paint.accent}
-          position={[halfSpan * side, 0, 0]}
-          scale={[0.25, 0.1, chord / 2]}
-        >
-          <sphereGeometry args={[1, 12, 8]} />
-        </mesh>
-        <mesh
-          material={side === 1 ? paint.green : paint.red}
-          position={[(halfSpan + 0.22) * side, 0, -0.2]}
-        >
-          <sphereGeometry args={[0.06, 8, 6]} />
-        </mesh>
-        {spec.flapLabels.length > 1 && (
+  const wing = (side: 0 | 1) => {
+    const sign = side === 1 ? 1 : -1
+    const tipY = shape.wingY + halfSpan * Math.sin(shape.dihedral)
+    return (
+      <>
+        <group position={[0, shape.wingY, 0]}>
+          <mesh castShadow material={paint.body} geometry={built.wings[side]} />
+          {spec.flapLabels.length > 1 && (
+            <Hinged
+              hinge={built.flaps[side]}
+              material={paint.body}
+              panel={group => {
+                flaps.current[side] = group
+              }}
+            />
+          )}
+          <Hinged
+            hinge={built.ailerons[side]}
+            material={paint.body}
+            panel={group => {
+              ailerons.current[side] = group
+            }}
+          />
+          {/* Airbrake panel: hinged at its front edge, it lifts out of the top of the wing */}
           <group
-            ref={side === 1 ? rightFlap : leftFlap}
-            position={[halfSpan * 0.34 * side, -0.02, chord / 2 - 0.03]}
+            ref={group => {
+              brakes.current[side] = group
+            }}
+            position={[halfSpan * 0.3 * sign, 0.1, built.wingZ + built.rootChord * 0.42]}
           >
-            <mesh castShadow material={paint.body} position={[0, 0, 0.2]}>
-              <boxGeometry args={[halfSpan * 0.43, 0.06, 0.42]} />
+            <mesh castShadow material={paint.accent} position={[0, 0, 0.2]}>
+              <boxGeometry args={[halfSpan * 0.3, 0.02, 0.4]} />
             </mesh>
           </group>
+        </group>
+        <mesh
+          material={side === 1 ? paint.green : paint.red}
+          position={[(halfSpan + 0.02) * sign, tipY, built.wingZ + 0.25]}
+        >
+          <sphereGeometry args={[0.05, 8, 6]} />
+        </mesh>
+        {shape.highWing && (
+          <Strut
+            from={[radius * 0.82 * sign, -radius * 0.72, built.cabinFront + 0.55]}
+            to={[halfSpan * 0.45 * sign, underWing(halfSpan * 0.45), built.wingZ + 0.6]}
+            radius={0.04}
+            material={paint.body}
+          />
         )}
-        <group
-          ref={side === 1 ? rightAileron : leftAileron}
-          position={[halfSpan * 0.77 * side, -0.02, chord / 2 - 0.03]}
-        >
-          <mesh castShadow material={paint.body} position={[0, 0, 0.18]}>
-            <boxGeometry args={[halfSpan * 0.4, 0.06, 0.38]} />
-          </mesh>
-        </group>
-        {/* Airbrake panel: hinged at its front edge, it lifts out of the top of the wing */}
-        <group
-          ref={side === 1 ? rightBrake : leftBrake}
-          position={[halfSpan * 0.4 * side, 0.09, 0.05]}
-        >
-          <mesh castShadow material={paint.accent} position={[0, 0, 0.2]}>
-            <boxGeometry args={[halfSpan * 0.3, 0.03, 0.4]} />
-          </mesh>
-        </group>
-      </group>
-      {shape.highWing && (
-        <Strut
-          from={[radius * 0.8 * side, -radius * 0.6, 0.1]}
-          to={[halfSpan * 0.5 * side, shape.wingY - 0.08, 0.15]}
-          radius={0.04}
-          material={paint.body}
-        />
-      )}
-      {!shape.highWing &&
-        mainLeg(side === 1 ? rightMain : leftMain, side === 1 ? rightGear : leftGear)}
-    </>
-  )
+        {!shape.highWing &&
+          mainLeg(side === 1 ? rightMain : leftMain, side === 1 ? rightGear : leftGear)}
+      </>
+    )
+  }
 
   return (
     <group ref={airframe.root}>
       <Part airframe={airframe} name="fuselage">
-        <mesh
-          castShadow
-          material={paint.body}
-          position={[0, 0, (cabinFront + cabinBack) / 2]}
-          rotation-x={QUARTER_TURN}
-        >
-          <cylinderGeometry args={[radius, radius, cabinBack - cabinFront, 20]} />
-        </mesh>
-        <mesh
-          castShadow
-          material={paint.body}
-          position={[0, 0.06, (cabinBack + shape.tailZ) / 2]}
-          rotation-x={QUARTER_TURN}
-        >
-          <cylinderGeometry args={[0.14, radius, shape.tailZ - cabinBack, 20]} />
-        </mesh>
-        {/* Cheat line along the cabin */}
-        <mesh
-          material={paint.accent}
-          position={[0, 0.02, (cabinFront + cabinBack) / 2]}
-          rotation-x={QUARTER_TURN}
-          scale={[1.05, 1, 0.33]}
-        >
-          <cylinderGeometry args={[radius, radius, cabinBack - cabinFront, 20, 1, true]} />
-        </mesh>
-        {shape.highWing ? (
-          // Windscreen and side windows wrap the cabin under the wing
-          <mesh
-            material={paint.glass}
-            position={[0, radius * 0.38, -0.55]}
-            scale={[radius * 1.03, radius * 0.6, 1]}
-          >
-            <sphereGeometry args={[1, 20, 14]} />
-          </mesh>
-        ) : (
-          <mesh
-            material={paint.glass}
-            position={[0, radius * 0.67, spec.camera.eye.z + 0.1]}
-            scale={[radius * 0.83, radius * 0.8, 1.15]}
-          >
-            <sphereGeometry args={[1, 20, 14]} />
-          </mesh>
-        )}
-        {leg([0, -radius * 0.75, nose.z], nose, noseGear, 0.19)}
+        <mesh castShadow material={paint.body} geometry={built.body} />
+        {built.stripes.map(geometry => (
+          <mesh key={geometry.uuid} material={paint.accent} geometry={geometry} />
+        ))}
+        {built.glass.map(geometry => (
+          <mesh key={geometry.uuid} material={paint.glass} geometry={geometry} />
+        ))}
+        {leg([0, -radius * 0.8, nose.z], nose, noseGear, 0.19)}
         {shape.highWing && mainLeg(leftMain, leftGear)}
         {shape.highWing && mainLeg(rightMain, rightGear)}
       </Part>
 
       <Part airframe={airframe} name="nose">
-        {/* Landing light */}
-        <group ref={lamp} position={[0, -radius * 0.6, shape.noseZ + 0.35]}>
+        {/* Landing light under the spinner, and the cooling inlets either side of it */}
+        <group ref={lamp} position={[0, -radius * 0.42, shape.noseZ + 0.1]}>
           <mesh>
-            <sphereGeometry args={[0.1, 8, 6]} />
+            <sphereGeometry args={[0.07, 8, 6]} />
             <meshBasicMaterial color="#fffbe6" toneMapped={false} />
           </mesh>
         </group>
-        <mesh
-          castShadow
-          material={paint.body}
-          position={[0, 0, shape.noseZ + 0.45]}
-          rotation-x={QUARTER_TURN}
-        >
-          <cylinderGeometry args={[radius, radius * 0.68, 0.9, 20]} />
-        </mesh>
-        <mesh
-          material={paint.accent}
-          position={[0, 0, shape.noseZ + 0.04]}
-          rotation-x={QUARTER_TURN}
-        >
-          <cylinderGeometry args={[radius * 0.69, radius * 0.64, 0.1, 20]} />
-        </mesh>
-        <group ref={propeller} position={[0, 0, shape.noseZ - 0.02]}>
-          <mesh material={paint.dark} position={[0, 0, -0.18]} rotation-x={-QUARTER_TURN}>
-            <coneGeometry args={[0.2, 0.42, 16]} />
+        {[-1, 1].map(side => (
+          <mesh
+            key={side}
+            material={paint.dark}
+            position={[side * radius * 0.3, radius * 0.02, shape.noseZ + 0.115]}
+            rotation-y={Math.PI}
+            scale={[radius * 0.17, radius * 0.11, 1]}
+          >
+            <circleGeometry args={[1, 14]} />
           </mesh>
+        ))}
+        <group ref={propeller} position={[0, -radius * 0.1, shape.noseZ + 0.02]}>
+          <mesh castShadow material={paint.accent} geometry={built.spinner} />
           <group ref={blades}>
             {[0, Math.PI].map(turn => (
-              <group key={turn} rotation-z={turn}>
-                <mesh
-                  castShadow
-                  material={paint.dark}
-                  position={[0, shape.propRadius / 2, 0]}
-                  scale={[1, 1, 0.25]}
-                >
-                  <cylinderGeometry args={[0.03, 0.09, shape.propRadius, 8]} />
-                </mesh>
-              </group>
+              <mesh
+                key={turn}
+                castShadow
+                material={paint.dark}
+                geometry={built.blade}
+                rotation-z={turn}
+              />
             ))}
           </group>
           <group ref={blur}>
             <mesh material={disc}>
-              <circleGeometry args={[shape.propRadius, 32]} />
+              <circleGeometry args={[shape.propRadius, 40]} />
             </mesh>
           </group>
         </group>
       </Part>
 
       <Part airframe={airframe} name="leftWing">
-        {wing(-1)}
+        {wing(0)}
       </Part>
       <Part airframe={airframe} name="rightWing">
         {wing(1)}
       </Part>
 
       <Part airframe={airframe} name="tail">
-        <mesh
-          castShadow
-          material={paint.body}
-          position={[0, 0.2, shape.tailZ - 0.5]}
-          rotation-z={QUARTER_TURN}
-          scale={[0.1, 1, 1]}
-        >
-          <cylinderGeometry args={[0.42, 0.42, shape.tailSpan, 16]} />
-        </mesh>
-        <group ref={elevator} position={[0, 0.2, shape.tailZ - 0.12]}>
-          <mesh castShadow material={paint.body} position={[0, 0, 0.2]}>
-            <boxGeometry args={[shape.tailSpan, 0.05, 0.42]} />
-          </mesh>
-        </group>
-        <mesh
-          castShadow
+        <mesh castShadow material={paint.body} geometry={built.fin} />
+        <Hinged
+          hinge={built.rudder}
           material={paint.accent}
-          position={[0, 0.2 + shape.finHeight / 2, shape.tailZ - 0.55]}
-          scale={[0.1, 1, 1]}
-        >
-          <cylinderGeometry args={[0.3, 0.5, shape.finHeight, 16]} />
-        </mesh>
-        <group ref={rudder} position={[0, 0.2 + shape.finHeight / 2, shape.tailZ - 0.1]}>
-          <mesh castShadow material={paint.accent} position={[0, 0, 0.2]}>
-            <boxGeometry args={[0.07, shape.finHeight * 0.96, 0.4]} />
-          </mesh>
+          panel={group => {
+            rudder.current = group
+          }}
+        />
+        <group position={[0, radius * 0.42, 0]}>
+          {[0, 1].map(side => (
+            <group key={side}>
+              <mesh castShadow material={paint.body} geometry={built.stabs[side]} />
+              <Hinged
+                hinge={built.elevators[side]}
+                material={paint.body}
+                panel={group => {
+                  elevators.current[side] = group
+                }}
+              />
+            </group>
+          ))}
         </group>
-        <group ref={beacon} position={[0, 0.26 + shape.finHeight, shape.tailZ - 0.55]}>
+        <group ref={beacon} position={[0, built.finTop + 0.1, built.finZ + 1.05]}>
           <mesh material={paint.red}>
-            <sphereGeometry args={[0.08, 8, 6]} />
+            <sphereGeometry args={[0.06, 8, 6]} />
           </mesh>
         </group>
       </Part>
@@ -532,175 +687,192 @@ function PropellerModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerS
   )
 }
 
-/** Flat panel with the outline `points` (x, z pairs) in the XZ plane, `thickness` tall. */
-function plateGeometry(points: [number, number][], thickness: number) {
-  const half = thickness / 2
-  const positions: number[] = []
-  const corner = (index: number, y: number) => {
-    const [x, z] = points[index % points.length]
-    positions.push(x, y, z)
-  }
-  for (let i = 1; i < points.length - 1; i++) {
-    // Top and bottom faces, fanned out from the first corner
-    for (const index of [0, i + 1, i]) corner(index, half)
-    for (const index of [0, i, i + 1]) corner(index, -half)
-  }
-  for (let i = 0; i < points.length; i++) {
-    for (const [index, y] of [
-      [i, half],
-      [i + 1, half],
-      [i, -half],
-      [i + 1, half],
-      [i + 1, -half],
-      [i, -half]
-    ]) {
-      corner(index, y)
-    }
-  }
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
-  geometry.computeVertexNormals()
-  return geometry
-}
-
-/** Mirrors an outline across the centreline for the left-hand side. */
-const mirrored = (points: [number, number][]): [number, number][] =>
-  points.map(([x, z]) => [-x, z] as [number, number]).reverse()
-
-type Outline = [number, number][]
+/** A flat-sided surface from a root to a tip: [distance out, leading edge z, chord]. */
+type Panel = { root: [number, number, number]; tip: [number, number, number] }
 
 /**
- * Outlines and layout that differ between the two fighters. Outlines are (x, z) pairs in
- * metres. The body, nose and canopy are drawn for a 15 m fighter and stretched along its
- * length by `stretch`; the outlines are already full size.
+ * What differs between the two fighters, in metres. Bodies are sections from the nose back;
+ * wings, tailplanes, and fins run from a root to a clipped tip.
  */
 const FIGHTERS = {
   f22: {
-    // Diamond wing: the leading edge sweeps back 42° and the trailing edge forward 17°
-    wing: [
-      [1.6, -1.5],
-      [6.78, 3.16],
-      [6.78, 4],
-      [1.6, 5.6]
-    ] as Outline,
-    // Chines along the nose into the wing root
-    strake: [
-      [0.75, -6.4],
-      [1.6, -1.5],
-      [1.6, 1.2],
-      [0.75, 1.2]
-    ] as Outline,
-    // Hinged at `flaperonZ` across the swept trailing edge, so it droops almost along it
-    flaperon: [
-      [1.65, 0.4],
-      [4.3, -0.41],
-      [4.3, 0.39],
-      [1.65, 1.2]
-    ] as Outline,
-    flaperonZ: 5.2,
-    stabilator: [
-      [1.3, -0.2],
-      [4.42, 1.6],
-      [4.42, 2.4],
-      [1.3, 2.5]
-    ] as Outline,
-    stabilatorZ: 6.6,
-    // Height and distance aft, turned upright when built
-    fin: [
-      [0.6, 5],
-      [3.4, 7.3],
-      [3.4, 8.4],
-      [0.6, 8.6]
-    ] as Outline,
-    // Sideways position and outward lean of each fin
-    fins: [
-      [1.5, 0.49],
-      [-1.5, -0.49]
+    // The chined forebody, which runs back between the intakes
+    nose: [
+      [-9.6, 0.02, -0.08, -0.1, -0.13, 1.6, 1.3],
+      [-8.7, 0.38, 0.24, -0.1, -0.32, 1.6, 1.3],
+      [-7.3, 0.78, 0.52, -0.05, -0.52, 1.6, 1.3],
+      [-6, 1, 0.76, 0, -0.7, 1.7, 1.4],
+      [-4.5, 1.1, 0.96, 0.05, -0.84, 1.8, 1.5],
+      [-3, 1.1, 1.04, 0.08, -0.9, 1.9, 1.6],
+      [-1.2, 0.9, 1, 0.1, -0.8, 2, 1.8]
+    ] as ChineSection[],
+    // The broad flat body, which starts at the intakes' lips
+    body: [
+      [-3.95, 1.92, 0.74, 0.12, -0.96, 1.45, 2.1],
+      [-2.6, 2.12, 0.9, 0.12, -1, 1.5, 2.3],
+      [1, 2.2, 0.96, 0.1, -0.98, 1.6, 2.4],
+      [4.5, 2.1, 0.8, 0.05, -0.84, 1.7, 2.4],
+      [6.6, 1.78, 0.62, 0, -0.62, 2.2, 2.6],
+      [7.5, 1.6, 0.46, 0, -0.46, 3, 3]
+    ] as ChineSection[],
+    // Centre, and half sizes across, up, and along
+    canopy: { at: [0, 0.74, -5.5], size: [0.43, 0.6, 1.8] },
+    wingY: 0.12,
+    anhedral: 0.057,
+    wing: { root: [1.5, -1.6, 7.3], tip: [6.78, 3.16, 0.84] } as Panel,
+    // Trailing-edge panels as [from, to] distances out: flaperons, then ailerons
+    surfaces: [
+      [2.3, 4.4],
+      [4.5, 6.5]
     ],
-    // Sideways position of each engine's nozzle
-    engines: [-0.62, 0.62],
-    bodyWidth: 2.1,
-    noseWidth: 1.4,
-    canopyZ: -4.4,
-    intakeX: 1.2,
-    stretch: 1.2
+    stabilator: { root: [1.5, -1.6, 2.9], tip: [4.42, 0.3, 0.8] } as Panel,
+    stabilatorZ: 7.9,
+    fin: { root: [0.55, 5, 3.6], tip: [3.35, 7.3, 1.1] } as Panel,
+    finX: 1.5,
+    cant: 0.49,
+    engines: [-0.78, 0.78],
+    // Flat nozzles that tilt, or one round one
+    flatNozzles: true,
+    nozzleZ: 7.3,
+    tailZ: 8.6
   },
   f35: {
-    wing: [
-      [1.5, -1],
-      [5.3, 2.5],
-      [5.3, 3.5],
-      [1.5, 3.7]
-    ] as Outline,
-    strake: [
-      [0.7, -4.6],
-      [1.5, -1],
-      [1.5, 1.2],
-      [0.7, 1.2]
-    ] as Outline,
-    flaperon: [
-      [1.6, 0],
-      [5.2, -0.15],
-      [5.2, 0.3],
-      [1.6, 0.75]
-    ] as Outline,
-    flaperonZ: 3.7,
-    stabilator: [
-      [1.3, -1],
-      [3.6, 0.5],
-      [3.6, 1.1],
-      [1.3, 1.1]
-    ] as Outline,
-    stabilatorZ: 6.3,
-    fin: [
-      [0.5, 4.4],
-      [2.8, 6.3],
-      [2.8, 7],
-      [0.5, 7.2]
-    ] as Outline,
-    fins: [
-      [1.25, 0.42],
-      [-1.25, -0.42]
-    ],
+    nose: [
+      [-7.9, 0.02, -0.03, -0.05, -0.08, 1.6, 1.4],
+      [-7.1, 0.42, 0.3, -0.05, -0.44, 1.6, 1.4],
+      [-5.7, 0.84, 0.66, 0, -0.82, 1.7, 1.5],
+      [-4.6, 1, 0.9, 0, -0.92, 1.8, 1.6],
+      [-3.3, 1.12, 1.06, 0.05, -0.95, 1.9, 1.8],
+      [-1.5, 1, 1.12, 0.1, -0.9, 2, 2]
+    ] as ChineSection[],
+    body: [
+      [-2.95, 1.9, 0.8, 0.18, -1.02, 1.5, 2.2],
+      [-2, 2.02, 1, 0.18, -1.06, 1.6, 2.4],
+      [0, 2.05, 1.1, 0.15, -1.1, 1.8, 2.6],
+      [3, 1.7, 0.95, 0.1, -0.9, 2, 2.4],
+      [5.2, 1.1, 0.75, 0.05, -0.7, 2.1, 2.2],
+      [6.2, 0.74, 0.66, 0, -0.66, 2, 2]
+    ] as ChineSection[],
+    canopy: { at: [0, 0.82, -4.45], size: [0.45, 0.58, 1.6] },
+    wingY: 0.2,
+    anhedral: 0,
+    wing: { root: [1.4, -1.1, 4.9], tip: [5.3, 2.5, 1] } as Panel,
+    surfaces: [[1.9, 4.9]],
+    stabilator: { root: [1.2, -1.2, 2.2], tip: [3.6, 0.3, 0.6] } as Panel,
+    stabilatorZ: 6.5,
+    fin: { root: [0.5, 4.3, 2.9], tip: [2.85, 6.3, 0.75] } as Panel,
+    finX: 1.2,
+    cant: 0.42,
     engines: [0],
-    bodyWidth: 1.95,
-    noseWidth: 1.35,
-    canopyZ: -4.1,
-    intakeX: 1.05,
-    stretch: 1
+    flatNozzles: false,
+    nozzleZ: 6.1,
+    tailZ: 7.4
+  }
+}
+
+/** Stations of a thin, sharp-edged panel between its root and tip, `y` metres up. */
+const panelStations = (panel: Panel, y: (x: number) => number, thick = 0.045): SurfaceStation[] =>
+  [panel.root, panel.tip].map(([x, z, chord]) => ({ x, y: y(x), z, chord, thick }))
+
+/** Geometry for a stealth fighter: a chined body, thin clipped wings, and canted fins. */
+function fighterParts(layout: (typeof FIGHTERS)['f22']) {
+  const sides: (1 | -1)[] = [-1, 1]
+  const { wing, fin } = layout
+  const wingHeight = (x: number) => layout.wingY - (x - wing.root[0]) * layout.anhedral
+  const ends = (sections: ChineSection[]) => [sections[0][0], sections[sections.length - 1][0]]
+  const [noseFrom, noseTo] = ends(layout.nose)
+  const [bodyFrom, bodyTo] = ends(layout.body)
+  // The front of the body is open: a dark face across it reads as the two intakes
+  const [, , , chine] = layout.body[0]
+  const mouth: ChineSection[] = [[bodyFrom - 0.02, 0.01, chine, chine, chine, 2, 2], layout.body[0]]
+  /** The wing's leading edge and chord at a distance out. */
+  const wingAt = (x: number) => {
+    const share = (x - wing.root[0]) / (wing.tip[0] - wing.root[0])
+    return {
+      lead: wing.root[1] + (wing.tip[1] - wing.root[1]) * share,
+      chord: wing.root[2] + (wing.tip[2] - wing.root[2]) * share
+    }
+  }
+  const surface = ([from, to]: number[], side: 1 | -1) =>
+    hingedSurface(
+      [from, to].map(x => {
+        const { lead, chord } = wingAt(x)
+        const deep = Math.min(1.05, chord * 0.26)
+        return { x, y: wingHeight(x), z: lead + chord - deep, chord: deep, thick: 0.1 }
+      }),
+      { side }
+    )
+  // Each fin leans outward from its root
+  const lean = ([height, z, chord]: [number, number, number]): SurfaceStation => ({
+    x: layout.finX + (height - fin.root[0]) * Math.sin(layout.cant),
+    y: fin.root[0] + (height - fin.root[0]) * Math.cos(layout.cant),
+    z,
+    chord,
+    thick: 0.045
+  })
+  return {
+    wingHeight,
+    wingAt,
+    nose: chinedLoft(layout.nose, noseFrom, noseTo),
+    body: chinedLoft(layout.body, bodyFrom, bodyTo),
+    intakes: chinedLoft(mouth, bodyFrom - 0.02, bodyFrom),
+    wings: sides.map(side =>
+      surfaceGeometry(panelStations(wing, wingHeight), { side, caps: 'tip' })
+    ),
+    surfaces: sides.map(side => layout.surfaces.map(span => surface(span, side))),
+    stabilators: sides.map(side =>
+      surfaceGeometry(
+        panelStations(layout.stabilator, () => 0),
+        { side, caps: 'tip' }
+      )
+    ),
+    fins: sides.map(side =>
+      surfaceGeometry([lean(fin.root), lean(fin.tip)], { side, caps: 'tip' })
+    ),
+    flatNozzle: loftGeometry(
+      [
+        [0, 0.66, 0.44, -0.44, 8],
+        [1.35, 0.6, 0.12, -0.12, 8]
+      ],
+      0,
+      1.35,
+      undefined,
+      16
+    ),
+    roundNozzle: latheGeometry([
+      [0.7, 0],
+      [0.66, 0.5],
+      [0.52, 1.25]
+    ])
   }
 }
 
 /**
- * Jet fighter: blended body, swept wing, bubble canopy, and an all-moving tailplane. With
- * thrust vectoring, the square nozzles and their flames tilt with the stick.
+ * Stealth fighter: a chined body blended into thin clipped wings, a tinted bubble canopy,
+ * canted fins, and an all-moving tailplane. With thrust vectoring, the flat nozzles and
+ * their flames tilt with the stick.
  */
 function FighterModel(props: { spec: AircraftSpec; shape: Extract<Shape, { type: 'fighter' }> }) {
   const { spec, shape } = props
-  const layout = FIGHTERS[shape.variant]
+  const layout = FIGHTERS[shape.variant] as (typeof FIGHTERS)['f22']
   const airframe = useAirframe(spec, shape.paint, shape.accent)
   const { paint } = airframe
-  const geometry = useMemo(
-    () => ({
-      rightWing: plateGeometry(layout.wing, 0.14),
-      leftWing: plateGeometry(mirrored(layout.wing), 0.14),
-      rightStrake: plateGeometry(layout.strake, 0.16),
-      leftStrake: plateGeometry(mirrored(layout.strake), 0.16),
-      rightFlaperon: plateGeometry(layout.flaperon, 0.1),
-      leftFlaperon: plateGeometry(mirrored(layout.flaperon), 0.1),
-      rightStabilator: plateGeometry(layout.stabilator, 0.1),
-      leftStabilator: plateGeometry(mirrored(layout.stabilator), 0.1),
-      fin: plateGeometry(layout.fin, 0.14).rotateZ(QUARTER_TURN)
-    }),
-    [layout]
-  )
-  const flames = useMemo(() => {
+  const built = useMemo(() => fighterParts(layout), [layout])
+  useDisposal(built)
+  const extra = useMemo(() => {
     const glow = { transparent: true, depthWrite: false, toneMapped: false }
     return {
       outer: new MeshBasicMaterial({ ...glow, color: '#ff6a14', opacity: 0.55 }),
-      core: new MeshBasicMaterial({ ...glow, color: '#ffe9a8', opacity: 0.9 })
+      core: new MeshBasicMaterial({ ...glow, color: '#ffe9a8', opacity: 0.9 }),
+      // The canopy's gold film
+      canopy: shiny(new MeshStandardMaterial({ color: '#7d6124', roughness: 0.08, metalness: 1 })),
+      nozzle: shiny(
+        new MeshStandardMaterial({ color: '#3b3d40', roughness: 0.45, metalness: 0.8 }),
+        0.7
+      )
     }
   }, [])
+  useDisposal(extra)
   const burner = useRef<Group>(null)
   const nozzles = useRef<Group>(null)
   const beacon = useRef<Group>(null)
@@ -708,8 +880,7 @@ function FighterModel(props: { spec: AircraftSpec; shape: Extract<Shape, { type:
   const noseGear = useRef<Group>(null)
   const leftGear = useRef<Group>(null)
   const rightGear = useRef<Group>(null)
-  const leftFlaperon = useRef<Group>(null)
-  const rightFlaperon = useRef<Group>(null)
+  const surfaces = useRef<(Group | null)[]>([])
   const leftStabilator = useRef<Group>(null)
   const rightStabilator = useRef<Group>(null)
   const leftBrake = useRef<Group>(null)
@@ -735,169 +906,134 @@ function FighterModel(props: { spec: AircraftSpec; shape: Extract<Shape, { type:
     if (leftGear.current) leftGear.current.rotation.x = retract
     if (rightGear.current) rightGear.current.rotation.x = retract
 
-    // Flaperons droop together as flaps and move against each other to roll
+    // Flaperons droop together as flaps and move against each other to roll. Panels are
+    // stored left wing first, each wing's inboard panel first.
     const flap = sim.flapPosition * 0.35
-    if (leftFlaperon.current) leftFlaperon.current.rotation.x = flap + c.roll * 0.3
-    if (rightFlaperon.current) rightFlaperon.current.rotation.x = flap - c.roll * 0.3
+    const perSide = layout.surfaces.length
+    surfaces.current.forEach((panel, i) => {
+      if (!panel) return
+      const right = i >= perSide
+      const inboard = i % perSide === 0
+      panel.rotation.x = (inboard ? flap : 0) + c.roll * 0.3 * (right ? -1 : 1)
+    })
     // The whole tailplane moves, and helps the roll
     const pitch = -(c.pitch + c.trim * 0.3) * 0.35
     if (leftStabilator.current) leftStabilator.current.rotation.x = pitch + c.roll * 0.12
     if (rightStabilator.current) rightStabilator.current.rotation.x = pitch - c.roll * 0.12
-    if (leftBrake.current) leftBrake.current.rotation.y = -sim.speedBrakePosition * 0.9
-    if (rightBrake.current) rightBrake.current.rotation.y = sim.speedBrakePosition * 0.9
+    if (leftBrake.current) leftBrake.current.rotation.z = -sim.speedBrakePosition * 0.9
+    if (rightBrake.current) rightBrake.current.rotation.z = sim.speedBrakePosition * 0.9
   })
 
   const [nose, leftMain, rightMain] = spec.contactPoints.map(point => point.position)
   const leg = (bottom: Vector3, ref: RefObject<Group | null>, size: number) => (
-    <group ref={ref} position={[bottom.x * 0.75, -0.6, bottom.z]}>
+    <group ref={ref} position={[bottom.x * 0.8, -0.7, bottom.z]}>
       <Strut
         from={[0, 0, 0]}
-        to={[bottom.x * 0.25, bottom.y + size + 0.6, 0]}
+        to={[bottom.x * 0.2, bottom.y + size + 0.7, 0]}
         radius={0.07}
-        material={paint.dark}
+        material={paint.metal}
+      />
+      <Strut
+        from={[0, -0.15, 0]}
+        to={[bottom.x * 0.1, (bottom.y + size + 0.7) * 0.6, 0.7]}
+        radius={0.04}
+        material={paint.metal}
       />
       <Wheel
-        position={[bottom.x * 0.25, bottom.y + size + 0.6, 0]}
+        position={[bottom.x * 0.2 + Math.sign(bottom.x) * 0.16, bottom.y + size + 0.7, 0]}
         radius={size}
         material={paint.dark}
       />
     </group>
   )
-  const wing = (side: 1 | -1) => (
-    <>
-      <mesh
-        castShadow
-        material={paint.body}
-        geometry={side === 1 ? geometry.rightWing : geometry.leftWing}
-      />
-      <group ref={side === 1 ? rightFlaperon : leftFlaperon} position={[0, 0, layout.flaperonZ]}>
+  const wing = (side: 0 | 1) => {
+    const sign = side === 1 ? 1 : -1
+    const tipX = layout.wing.tip[0]
+    return (
+      <>
+        <mesh castShadow material={paint.body} geometry={built.wings[side]} />
+        {built.surfaces[side].map((hinge, i) => (
+          <Hinged
+            key={hinge.position.x}
+            hinge={hinge}
+            material={paint.accent}
+            panel={group => {
+              surfaces.current[side * layout.surfaces.length + i] = group
+            }}
+          />
+        ))}
         <mesh
-          castShadow
-          material={paint.body}
-          geometry={side === 1 ? geometry.rightFlaperon : geometry.leftFlaperon}
-        />
-      </group>
-      <mesh
-        material={side === 1 ? paint.green : paint.red}
-        position={[layout.wing[1][0] * side, 0, layout.wing[1][1]]}
-      >
-        <sphereGeometry args={[0.07, 8, 6]} />
-      </mesh>
-    </>
-  )
+          material={side === 1 ? paint.green : paint.red}
+          position={[tipX * sign, built.wingHeight(tipX), layout.wing.tip[1] + 0.2]}
+        >
+          <sphereGeometry args={[0.06, 8, 6]} />
+        </mesh>
+      </>
+    )
+  }
+  const { canopy } = layout
 
   return (
     <group ref={airframe.root}>
       <Part airframe={airframe} name="fuselage">
-        <group scale-z={layout.stretch}>
-          {/* Wide, flattened centre body that blends into the wings */}
-          <mesh
-            castShadow
-            material={paint.body}
-            position={[0, 0, 0.5]}
-            rotation-x={QUARTER_TURN}
-            scale={[layout.bodyWidth, 1, 0.82]}
-          >
-            <cylinderGeometry args={[0.85, 0.75, 6, 24]} />
-          </mesh>
-          <mesh
-            castShadow
-            material={paint.body}
-            position={[0, 0, 5.25]}
-            rotation-x={QUARTER_TURN}
-            scale={[layout.bodyWidth * 0.88, 1, 0.9]}
-          >
-            <cylinderGeometry args={[0.62, 0.85, 3.5, 24]} />
-          </mesh>
-          {/* Nozzles, with the afterburner flames behind them */}
-          <group ref={nozzles} position={[0, 0, 7.1]}>
-            {layout.engines.map(x =>
-              spec.thrustVectoring ? (
-                <mesh key={x} castShadow material={paint.dark} position={[x, 0, 0.35]}>
-                  <boxGeometry args={[0.9, 0.62, 0.7]} />
-                </mesh>
-              ) : (
-                <mesh
-                  key={x}
-                  castShadow
-                  material={paint.dark}
-                  position={[x, 0, 0.2]}
-                  rotation-x={QUARTER_TURN}
-                >
-                  <cylinderGeometry args={[0.5, 0.64, 0.7, 24, 1, true]} />
-                </mesh>
-              )
-            )}
-            <group ref={burner} position={[0, 0, 0.5]}>
-              {layout.engines.map(x => (
-                <group key={x} position-x={x}>
-                  <mesh material={flames.outer} position={[0, 0, 2.1]} rotation-x={QUARTER_TURN}>
-                    <coneGeometry args={[0.47, 4.2, 16, 1, true]} />
-                  </mesh>
-                  <mesh material={flames.core} position={[0, 0, 1.1]} rotation-x={QUARTER_TURN}>
-                    <coneGeometry args={[0.28, 2.2, 16, 1, true]} />
-                  </mesh>
-                </group>
-              ))}
-            </group>
-          </group>
-          {/* One slanted intake on each side of the cockpit */}
-          {[-1, 1].map(side => (
-            <group key={side} position={[layout.intakeX * side, -0.1, -2.2]}>
-              <mesh castShadow material={paint.body} position={[0, 0, 1.4]}>
-                <boxGeometry args={[0.85, 0.95, 3.4]} />
-              </mesh>
-              <mesh material={paint.dark} position={[0, 0, -0.31]}>
-                <planeGeometry args={[0.7, 0.8]} />
-              </mesh>
-            </group>
+        <mesh castShadow material={paint.body} geometry={built.body} />
+        {/* The back of the body, closed off around the nozzles */}
+        <mesh
+          material={paint.dark}
+          position={[0, 0, layout.nozzleZ + 0.18]}
+          scale={[layout.flatNozzles ? 1.55 : 0.72, layout.flatNozzles ? 0.44 : 0.64, 1]}
+        >
+          <circleGeometry args={[1, 20]} />
+        </mesh>
+        {/* Nozzles, with the afterburner flames behind them */}
+        <group ref={nozzles} position={[0, 0, layout.nozzleZ]}>
+          {layout.engines.map(x => (
+            <mesh
+              key={x}
+              castShadow
+              material={extra.nozzle}
+              geometry={layout.flatNozzles ? built.flatNozzle : built.roundNozzle}
+              position={[x, 0, 0]}
+            />
           ))}
-          {/* Airbrakes: two panels that swing out from the sides of the tail */}
-          <group ref={leftBrake} position={[-0.72 * layout.bodyWidth * 0.8, 0, 5.9]}>
-            <mesh castShadow material={paint.accent} position={[0, 0, 0.55]}>
-              <boxGeometry args={[0.06, 0.7, 1.1]} />
-            </mesh>
-          </group>
-          <group ref={rightBrake} position={[0.72 * layout.bodyWidth * 0.8, 0, 5.9]}>
-            <mesh castShadow material={paint.accent} position={[0, 0, 0.55]}>
-              <boxGeometry args={[0.06, 0.7, 1.1]} />
-            </mesh>
+          <group ref={burner} position={[0, 0, 1.1]}>
+            {layout.engines.map(x => (
+              <group key={x} position-x={x}>
+                <mesh material={extra.outer} position={[0, 0, 2.1]} rotation-x={QUARTER_TURN}>
+                  <coneGeometry args={[0.47, 4.2, 16, 1, true]} />
+                </mesh>
+                <mesh material={extra.core} position={[0, 0, 1.1]} rotation-x={QUARTER_TURN}>
+                  <coneGeometry args={[0.28, 2.2, 16, 1, true]} />
+                </mesh>
+              </group>
+            ))}
           </group>
         </group>
-        <mesh castShadow material={paint.body} geometry={geometry.rightStrake} />
-        <mesh castShadow material={paint.body} geometry={geometry.leftStrake} />
+        <mesh material={paint.dark} geometry={built.intakes} />
+        {/* Airbrakes: two panels that lift from the top of the body */}
+        <group ref={leftBrake} position={[-0.25, layout.body[3][2] - 0.09, 3.4]}>
+          <mesh castShadow material={paint.accent} position={[-0.35, 0, 0]}>
+            <boxGeometry args={[0.7, 0.03, 1]} />
+          </mesh>
+        </group>
+        <group ref={rightBrake} position={[0.25, layout.body[3][2] - 0.09, 3.4]}>
+          <mesh castShadow material={paint.accent} position={[0.35, 0, 0]}>
+            <boxGeometry args={[0.7, 0.03, 1]} />
+          </mesh>
+        </group>
         {leg(leftMain, leftGear, 0.3)}
         {leg(rightMain, rightGear, 0.3)}
       </Part>
 
       <Part airframe={airframe} name="nose">
-        <group scale-z={layout.stretch}>
-          <mesh
-            castShadow
-            material={paint.accent}
-            position={[0, 0, -6.3]}
-            rotation-x={-QUARTER_TURN}
-            scale={[layout.noseWidth, 1, 1]}
-          >
-            <coneGeometry args={[0.42, 2.4, 24]} />
-          </mesh>
-          <mesh
-            castShadow
-            material={paint.body}
-            position={[0, 0, -3.8]}
-            rotation-x={QUARTER_TURN}
-            scale={[layout.noseWidth, 1, 1]}
-          >
-            <cylinderGeometry args={[0.76, 0.42, 2.6, 24]} />
-          </mesh>
-          <mesh
-            material={paint.glass}
-            position={[0, 0.58, layout.canopyZ]}
-            scale={[0.46, 0.55, 1.8]}
-          >
-            <sphereGeometry args={[1, 24, 16]} />
-          </mesh>
-        </group>
+        <mesh castShadow material={paint.body} geometry={built.nose} />
+        <mesh
+          material={extra.canopy}
+          position={[canopy.at[0], canopy.at[1], canopy.at[2]]}
+          scale={[canopy.size[0], canopy.size[1], canopy.size[2]]}
+        >
+          <sphereGeometry args={[1, 28, 18]} />
+        </mesh>
         {leg(nose, noseGear, 0.24)}
         {/* Landing light */}
         <group ref={lamp} position={[0, nose.y + 0.9, nose.z - 0.15]}>
@@ -909,25 +1045,23 @@ function FighterModel(props: { spec: AircraftSpec; shape: Extract<Shape, { type:
       </Part>
 
       <Part airframe={airframe} name="leftWing">
-        {wing(-1)}
+        {wing(0)}
       </Part>
       <Part airframe={airframe} name="rightWing">
         {wing(1)}
       </Part>
 
       <Part airframe={airframe} name="tail">
-        {layout.fins.map(([x, lean]) => (
-          <group key={x} position={[x, 0, 0]} rotation-z={-lean}>
-            <mesh castShadow material={paint.body} geometry={geometry.fin} />
-          </group>
+        {built.fins.map(geometry => (
+          <mesh key={geometry.uuid} castShadow material={paint.body} geometry={geometry} />
         ))}
-        <group ref={rightStabilator} position={[0, -0.05, layout.stabilatorZ]}>
-          <mesh castShadow material={paint.body} geometry={geometry.rightStabilator} />
+        <group ref={rightStabilator} position={[0, 0, layout.stabilatorZ]}>
+          <mesh castShadow material={paint.body} geometry={built.stabilators[1]} />
         </group>
-        <group ref={leftStabilator} position={[0, -0.05, layout.stabilatorZ]}>
-          <mesh castShadow material={paint.body} geometry={geometry.leftStabilator} />
+        <group ref={leftStabilator} position={[0, 0, layout.stabilatorZ]}>
+          <mesh castShadow material={paint.body} geometry={built.stabilators[0]} />
         </group>
-        <group ref={beacon} position={[0, 0.95, 4.2]}>
+        <group ref={beacon} position={[0, layout.body[2][2] + 0.08, 1]}>
           <mesh material={paint.red}>
             <sphereGeometry args={[0.09, 8, 6]} />
           </mesh>
@@ -935,401 +1069,6 @@ function FighterModel(props: { spec: AircraftSpec; shape: Extract<Shape, { type:
       </Part>
     </group>
   )
-}
-
-/**
- * Fuselage tube from nose to tail in two pieces, split where the aircraft breaks apart.
- * Texture coordinates run along the body (u) and around it from the belly (v).
- */
-function fuselageGeometry(shape: AirlinerShape) {
-  const stations = 56
-  const around = 28
-  const { radius, tall, noseZ, tailZ } = shape
-  const noseLength = radius * 2.6
-  const tailLength = radius * 6
-  const positions: number[] = []
-  const uvs: number[] = []
-  for (let i = 0; i <= stations; i++) {
-    const along = i / stations
-    const z = noseZ + along * (tailZ - noseZ)
-    // Rounded nose, constant cabin, then a tail cone that sweeps upward
-    const intoNose = Math.max(0, 1 - (z - noseZ) / noseLength)
-    const intoTail = Math.max(0, (z - (tailZ - tailLength)) / tailLength)
-    const r = radius * Math.max(0.04, Math.sqrt(1 - intoNose ** 2.2) * (1 - 0.9 * intoTail ** 1.5))
-    const lift = radius * (0.75 * intoTail ** 2 - 0.25 * intoNose ** 2)
-    for (let j = 0; j <= around; j++) {
-      const angle = (j / around) * Math.PI * 2
-      positions.push(r * Math.sin(angle), -r * Math.cos(angle) * tall + lift, z)
-      uvs.push(along, j / around)
-    }
-  }
-  const split = Math.round(stations * 0.2)
-  const section = (from: number, to: number) => {
-    const index: number[] = []
-    for (let i = from; i < to; i++) {
-      for (let j = 0; j < around; j++) {
-        const a = i * (around + 1) + j
-        const b = a + around + 1
-        index.push(a, a + 1, b, b, a + 1, b + 1)
-      }
-    }
-    const geometry = new BufferGeometry()
-    geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
-    geometry.setAttribute('uv', new BufferAttribute(new Float32Array(uvs), 2))
-    geometry.setIndex(index)
-    geometry.computeVertexNormals()
-    return geometry
-  }
-  return { nose: section(0, split), body: section(split, stations) }
-}
-
-/**
- * A cargo hump over the fuselage as a closed tube: a rounded front above the cockpit, full
- * width through the middle, then narrowing and dropping into the tail. Texture coordinates
- * run along it (u) and around it from the bottom (v).
- */
-function humpGeometry(hump: NonNullable<AirlinerShape['hump']>) {
-  const stations = 40
-  const around = 28
-  const { radius, centreY, frontZ, backZ } = hump
-  const frontLength = radius * 1.1
-  const taperLength = (backZ - frontZ) * HUMP_TAPER_LENGTH
-  const positions: number[] = []
-  const uvs: number[] = []
-  for (let i = 0; i <= stations; i++) {
-    const along = i / stations
-    const z = frontZ + along * (backZ - frontZ)
-    const intoFront = Math.max(0, 1 - (z - frontZ) / frontLength)
-    const intoTaper = Math.max(0, (z - (backZ - taperLength)) / taperLength)
-    const r = radius * Math.max(0.05, Math.sqrt(1 - intoFront ** 2)) * (1 - HUMP_TAPER * intoTaper)
-    const y = centreY * (1 - HUMP_TAPER_DROP * intoTaper)
-    for (let j = 0; j <= around; j++) {
-      const angle = (j / around) * Math.PI * 2
-      positions.push(r * Math.sin(angle), y - r * Math.cos(angle), z)
-      uvs.push(along, j / around)
-    }
-  }
-  const index: number[] = []
-  for (let i = 0; i < stations; i++) {
-    for (let j = 0; j < around; j++) {
-      const a = i * (around + 1) + j
-      const b = a + around + 1
-      index.push(a, a + 1, b, b, a + 1, b + 1)
-    }
-  }
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
-  geometry.setAttribute('uv', new BufferAttribute(new Float32Array(uvs), 2))
-  geometry.setIndex(index)
-  geometry.computeVertexNormals()
-  return geometry
-}
-
-// The BelugaXL's face: near-black navy for the smile and eye outline, a grey-blue iris
-const FACE_NAVY = '#0d1428'
-const FACE_IRIS = '#7a8fa3'
-
-/**
- * Draws one whale eye centred at (x, y) on a canvas, `rx` and `ry` pixels across. `up` is -1
- * where the canvas runs upward along the body, as on the right side, and 1 on the left.
- */
-function drawEye(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  rx: number,
-  ry: number,
-  up: number
-) {
-  const ellipse = (dx: number, dy: number, sx: number, sy: number, color: string) => {
-    ctx.fillStyle = color
-    ctx.beginPath()
-    ctx.ellipse(x + dx * rx, y + dy * ry * up, sx * rx, sy * ry, 0, 0, Math.PI * 2)
-    ctx.fill()
-  }
-  ellipse(0, 0, 1, 1, FACE_NAVY)
-  ellipse(0, 0, 0.8, 0.8, FACE_IRIS)
-  // The pupil sits forward and low, leaving a crescent of iris behind it
-  ellipse(-0.12, -0.08, 0.66, 0.66, FACE_NAVY)
-  ellipse(0.22, 0.28, 0.2, 0.2, '#ffffff')
-  ellipse(-0.3, -0.3, 0.09, 0.09, '#ffffff')
-}
-
-/** Paints the hump white, with the whale's eyes for a face livery. */
-function humpTexture(shape: AirlinerShape) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 1024
-  canvas.height = 512
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Airliner paint needs a 2D canvas, which this browser refused')
-  const { width, height } = canvas
-  ctx.fillStyle = shape.paint
-  ctx.fillRect(0, 0, width, height)
-  const hump = shape.hump
-  if (shape.livery === 'whale' && hump) {
-    // An eye 1.8 m across, 15 m behind the nose and 2.4 m below the hump's centre
-    const length = hump.backZ - hump.frontZ
-    const around = Math.PI * 2 * hump.radius
-    const along = (shape.noseZ + 15 - hump.frontZ) / length
-    const angle = Math.acos(Math.min(1, 2.4 / hump.radius)) / (Math.PI * 2)
-    const rx = (0.9 / length) * width
-    const ry = (0.9 / around) * height
-    drawEye(ctx, along * width, (1 - angle) * height, rx, ry, -1)
-    drawEye(ctx, along * width, angle * height, rx, ry, 1)
-  }
-  const texture = new CanvasTexture(canvas)
-  texture.colorSpace = SRGBColorSpace
-  texture.anisotropy = 8
-  return texture
-}
-
-/**
- * The whale's smile: a navy band along the low cockpit windows on each side, 0.8 m deep at
- * the nose and narrowing over 10 m to an upturned tip. The windows sit inside it.
- */
-function smile(
-  ctx: CanvasRenderingContext2D,
-  shape: AirlinerShape,
-  row: (around: number) => number
-) {
-  const { width } = ctx.canvas
-  const length = shape.tailZ - shape.noseZ
-  const around = Math.PI * 2 * shape.radius
-  const start = (1.5 / length) * width
-  const end = (11.5 / length) * width
-  // Window level sits 1.1 m below the centreline, a fifth of the way round from the belly
-  for (const [side, up] of [
-    [0.19, 1],
-    [0.81, -1]
-  ]) {
-    const deep = (depth: number) => (depth / around) * (row(0) - row(1))
-    const centre = row(side)
-    ctx.fillStyle = FACE_NAVY
-    ctx.beginPath()
-    ctx.moveTo(start, centre - deep(0.4))
-    ctx.lineTo(end, centre - deep(0.15) - up * deep(0.2))
-    // The tip curls up into a dimple
-    ctx.quadraticCurveTo(
-      end + deep(0.5),
-      centre - up * deep(0.5),
-      end + deep(0.2),
-      centre - up * deep(0.9)
-    )
-    ctx.lineTo(end - deep(0.1), centre + deep(0.15) - up * deep(0.2))
-    ctx.lineTo(start, centre + deep(0.4))
-    ctx.closePath()
-    ctx.fill()
-  }
-}
-
-// Antonov Airlines colours: the cheatline's yellow and royal blue, and the grey belly
-const ANTONOV_YELLOW = '#ffd100'
-const ANTONOV_BLUE = '#0047ab'
-const ANTONOV_BELLY = '#b8bec6'
-
-/**
- * Antonov's paint: a grey belly under a yellow-over-blue cheatline low on each side, which
- * sweeps up the rear fuselage to the tailplane, and the "МРІЯ" and "ANTONOV 225" titles.
- */
-function antonovLivery(
-  ctx: CanvasRenderingContext2D,
-  shape: AirlinerShape,
-  row: (around: number) => number
-) {
-  const { width, height } = ctx.canvas
-  const length = shape.tailZ - shape.noseZ
-  const around = Math.PI * 2 * shape.radius * shape.tall
-  // Canvas pixels per metre along the body and around it
-  const alongScale = width / length
-  const aroundScale = height / around
-  const at = (metres: number) => metres * alongScale
-  const tall = (metres: number) => metres * aroundScale
-  // The cheatline runs at cargo floor level, then climbs the last fifth of the body
-  const climbFrom = at(length * 0.75)
-  const climbTo = at(length * 0.93)
-  for (const [side, up] of [
-    [0.18, -1],
-    [0.82, 1]
-  ]) {
-    const line = row(side)
-    const rise = tall(4) * up
-    // Grey belly from the cheatline down
-    ctx.fillStyle = ANTONOV_BELLY
-    ctx.fillRect(0, up < 0 ? line : 0, width, up < 0 ? height - line : line)
-    /** One stripe `from` to `to` metres above the line, narrowing as it climbs. */
-    const stripe = (from: number, to: number, color: string) => {
-      ctx.fillStyle = color
-      ctx.beginPath()
-      ctx.moveTo(at(1), line + tall(from) * up)
-      ctx.lineTo(climbFrom, line + tall(from) * up)
-      ctx.lineTo(climbTo, line + rise + tall(from * 0.4) * up)
-      ctx.lineTo(climbTo, line + rise + tall(to * 0.4) * up)
-      ctx.lineTo(climbFrom, line + tall(to) * up)
-      ctx.lineTo(at(1), line + tall(to) * up)
-      ctx.closePath()
-      ctx.fill()
-    }
-    stripe(0.1, 0.65, ANTONOV_BLUE)
-    stripe(0.75, 1.4, ANTONOV_YELLOW)
-    // Titles above the yellow, drawn in decimetres. The right side reads from the nose
-    // backward, so its text is mirrored; the left side runs upward down the canvas, so its
-    // text flips.
-    const title = (text: string, from: number, size: number, raise: number) => {
-      ctx.save()
-      ctx.translate(at(from), line + tall(raise) * up)
-      ctx.scale((alongScale / 10) * (up < 0 ? -1 : 1), (aroundScale / 10) * (up < 0 ? 1 : -1))
-      ctx.fillStyle = ANTONOV_BLUE
-      ctx.font = `italic bold ${size * 10}px sans-serif`
-      ctx.textAlign = up < 0 ? 'right' : 'left'
-      ctx.textBaseline = 'bottom'
-      ctx.fillText(text, 0, 0)
-      ctx.restore()
-    }
-    title('ANTONOV 225', 4, 0.9, 1.8)
-    title('МРІЯ', 16, 2.6, 1.8)
-  }
-}
-
-/** Paints the fuselage: belly, a row of cabin windows, cockpit windows, and a cheat line. */
-function liveryTexture(shape: AirlinerShape) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 2048
-  canvas.height = 256
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Airliner paint needs a 2D canvas, which this browser refused')
-  const { width, height } = canvas
-  // Canvas rows run around the fuselage: 0 at the belly, 0.25 on the right, 0.5 on top
-  const row = (around: number) => (1 - around) * height
-  ctx.fillStyle = shape.paint
-  ctx.fillRect(0, 0, width, height)
-  ctx.fillStyle = '#b9bdc0'
-  ctx.fillRect(0, row(0.1), width, height)
-  ctx.fillRect(0, 0, width, row(0.9))
-  ctx.fillStyle = shape.accent
-  for (const side of [0.215, 0.785]) ctx.fillRect(width * 0.05, row(side) - 2, width * 0.84, 4)
-  if (shape.livery === 'whale') {
-    smile(ctx, shape, row)
-  } else {
-    if (shape.livery === 'antonov') antonovLivery(ctx, shape, row)
-    ctx.fillStyle = '#1b2530'
-    const pitch = (0.52 / (shape.tailZ - shape.noseZ)) * width
-    // Cabin windows along each side, except on a freighter
-    if (!shape.freighter) {
-      for (const around of [0.285, 0.715]) {
-        for (let x = width * 0.13; x < width * 0.83; x += pitch) {
-          ctx.fillRect(x, row(around) - 3, pitch * 0.45, 6)
-        }
-      }
-    }
-    // Cockpit windows wrap the top of the nose
-    ctx.fillRect(width * 0.035, row(0.44), width * 0.022, row(0.3) - row(0.44))
-    ctx.fillRect(width * 0.035, row(0.7), width * 0.022, row(0.56) - row(0.7))
-    ctx.fillRect(width * 0.028, row(0.56), width * 0.012, row(0.44) - row(0.56))
-  }
-  const texture = new CanvasTexture(canvas)
-  texture.colorSpace = SRGBColorSpace
-  texture.anisotropy = 8
-  return texture
-}
-
-/** Geometry and paint for an airliner's fuselage, wings, moving panels, and tail. */
-export function airlinerParts(shape: AirlinerShape) {
-  const { wing, radius } = shape
-  const rootX = radius * 0.85
-  // The trailing edge kinks a third of the way out, where the inboard flap ends
-  const kink: [number, number] = [
-    rootX + (wing.halfSpan - rootX) * 0.32,
-    wing.rootZ + wing.rootChord * 0.78
-  ]
-  // Wingtips that fold hinge this far from the centreline; others end at the tip
-  const hinge = wing.halfSpan - (wing.fold ?? 0)
-  const leadingAt = (x: number) =>
-    wing.rootZ + ((wing.tipZ - wing.rootZ) * (x - rootX)) / (wing.halfSpan - rootX)
-  const trailingAt = (x: number) =>
-    kink[1] + ((wing.tipZ + wing.tipChord - kink[1]) * (x - kink[0])) / (wing.halfSpan - kink[0])
-  const outline: Outline = [
-    [rootX, wing.rootZ],
-    [hinge, leadingAt(hinge)],
-    [hinge, trailingAt(hinge)],
-    kink,
-    [rootX, wing.rootZ + wing.rootChord]
-  ]
-  const tip: Outline = [
-    [hinge, leadingAt(hinge)],
-    [wing.halfSpan, wing.tipZ],
-    [wing.halfSpan, wing.tipZ + wing.tipChord],
-    [hinge, trailingAt(hinge)]
-  ]
-  // Trailing-edge panels: flaps inboard, spoilers ahead of them
-  const trailing = (from: number, to: number, chord: number, back: number): Outline => {
-    const edge = (share: number) =>
-      wing.rootZ +
-      wing.rootChord * 0.8 +
-      (wing.tipZ + wing.tipChord - wing.rootZ - wing.rootChord * 0.8) * share
-    const x1 = rootX + (wing.halfSpan - rootX) * from
-    const x2 = rootX + (wing.halfSpan - rootX) * to
-    return [
-      [x1, edge(from) - chord * (1 - back)],
-      [x2, edge(to) - chord * 0.6 * (1 - back)],
-      [x2, edge(to) + chord * 0.6 * back],
-      [x1, edge(from) + chord * back]
-    ]
-  }
-  const flap = trailing(0.06, 0.7, wing.rootChord * 0.24, 0.9)
-  const spoiler = trailing(0.2, 0.68, wing.rootChord * 0.16, -0.6)
-  const stabChord = shape.tailSpan * 0.36
-  const stabZ = shape.tailZ - stabChord - radius * 0.9
-  const stab: Outline = [
-    [radius * 0.25, stabZ],
-    [shape.tailSpan / 2, stabZ + shape.tailSpan * 0.3],
-    [shape.tailSpan / 2, stabZ + shape.tailSpan * 0.3 + stabChord * 0.4],
-    [radius * 0.25, stabZ + stabChord]
-  ]
-  const finChord = shape.finHeight * 0.95
-  const finZ = shape.tailZ - finChord - radius * 0.6
-  const fin: Outline = [
-    [0, finZ],
-    [shape.finHeight, finZ + shape.finHeight * 0.72],
-    [shape.finHeight, finZ + shape.finHeight * 0.72 + finChord * 0.36],
-    [0, finZ + finChord]
-  ]
-  const thick = wing.rootChord * 0.055
-  return {
-    fuselage: fuselageGeometry(shape),
-    skin: new MeshStandardMaterial({
-      map: liveryTexture(shape),
-      roughness: 0.38,
-      metalness: 0.1
-    }),
-    wings: [plateGeometry(mirrored(outline), thick), plateGeometry(outline, thick)],
-    tips: [plateGeometry(mirrored(tip), thick * 0.7), plateGeometry(tip, thick * 0.7)],
-    hinge,
-    // Where a T-tail's tailplane sits: the leading edge at the top of the fin
-    finTipZ: finZ + shape.finHeight * 0.72,
-    stabRootZ: stabZ,
-    flaps: [plateGeometry(mirrored(flap), thick * 0.5), plateGeometry(flap, thick * 0.5)],
-    spoilers: [plateGeometry(mirrored(spoiler), thick * 0.2), plateGeometry(spoiler, thick * 0.2)],
-    stabs: [plateGeometry(mirrored(stab), thick * 0.5), plateGeometry(stab, thick * 0.5)],
-    fin: plateGeometry(fin, thick * 0.6).rotateZ(QUARTER_TURN),
-    hump: shape.hump ? humpGeometry(shape.hump) : null,
-    humpSkin: shape.hump
-      ? new MeshStandardMaterial({ map: humpTexture(shape), roughness: 0.38, metalness: 0.1 })
-      : null,
-    // Fins on the tailplane tips: swept back, their root as long as 85% of their height
-    endFin: shape.endFins
-      ? plateGeometry(
-          [
-            [0, 0],
-            [shape.endFins, shape.endFins * 0.45],
-            [shape.endFins, shape.endFins * 0.85],
-            [0, shape.endFins * 0.85]
-          ],
-          thick * 0.5
-        ).rotateZ(QUARTER_TURN)
-      : null,
-    stabTip: { x: shape.tailSpan / 2, z: stabZ + shape.tailSpan * 0.3 },
-    thick
-  }
 }
 
 /** Left and right wheel on each axle of a gear truck, as [side, axle] pairs. */
@@ -1344,10 +1083,13 @@ const GROUND_PROP_SPEED = 0.71
 const TIP_FOLD = 1.45
 const TIP_FOLD_SPEED = 10
 const TIP_FOLD_RATE = 0.25
+// Radians the flaps droop and the spoilers lift at full travel
+const AIRLINER_FLAP_DROOP = 0.6
+const SPOILER_LIFT = 0.85
 
 /**
- * Airliner sized from its specification: two engines with fans or propellers, a low or high
- * wing, and a tailplane on the fuselage or on top of the fin.
+ * Airliner sized from its specification: two or more engines with fans or propellers, a low
+ * or high wing, and a tailplane on the fuselage or on top of the fin.
  */
 function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerShape }) {
   const airframe = useAirframe(spec, shape.paint, shape.accent)
@@ -1360,18 +1102,25 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
 
   const built = useMemo(() => airlinerParts(shape), [shape])
   useDisposal(built)
-  const disc = useMemo(
-    () =>
-      new MeshStandardMaterial({
+  const { form } = built
+  const extra = useMemo(
+    () => ({
+      disc: new MeshStandardMaterial({
         color: '#cfd4d8',
         transparent: true,
         opacity: 0.14,
         side: DoubleSide,
         depthWrite: false
       }),
+      panel: new MeshStandardMaterial({ color: '#b4b9be', roughness: 0.5 }),
+      belly: new MeshStandardMaterial({ color: '#c3c8cd', roughness: 0.45 }),
+      duct: new MeshStandardMaterial({ color: '#8b9198', roughness: 0.6, side: DoubleSide }),
+      hot: shiny(new MeshStandardMaterial({ color: '#5a5d61', roughness: 0.4, metalness: 0.85 })),
+      leg: new MeshStandardMaterial({ color: '#c6cace', roughness: 0.5 })
+    }),
     []
   )
-  useDisposal(disc)
+  useDisposal(extra)
 
   const flaps = useRef<(Group | null)[]>([])
   const spoilers = useRef<(Group | null)[]>([])
@@ -1394,20 +1143,26 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
       if (strobe) strobe.visible = !wreck.active && (blink < 0.05 || (blink > 0.15 && blink < 0.2))
     }
     for (const lamp of lamps.current) if (lamp) lamp.visible = pilot.landingLights && !wreck.active
-    // Flaps slide back and down as they extend
-    for (const flap of flaps.current) {
-      if (!flap) continue
-      flap.position.set(
+    // The textured skins burn with the rest of the paint
+    const soot = burnt()
+    for (const skin of [built.skin, built.wingSkin, built.finSkin, built.humpSkin]) {
+      skin?.color.setScalar(1).lerp(SOOT, soot)
+    }
+    // Flaps slide back out of the wing and droop about their own leading edge
+    built.flaps.flat().forEach((flap, i) => {
+      const panel = flaps.current[i]
+      if (!panel) return
+      panel.position.set(
         0,
-        -sim.flapPosition * built.thick * 1.6,
-        sim.flapPosition * wing.rootChord * 0.1
+        -sim.flapPosition * flap.chord * 0.12,
+        sim.flapPosition * flap.chord * 0.5
       )
-      flap.rotation.x = sim.flapPosition * 0.12
-    }
-    for (const spoiler of spoilers.current) {
-      if (spoiler)
-        spoiler.position.y = built.thick * 0.6 + sim.speedBrakePosition * built.thick * 1.4
-    }
+      panel.rotation.x = sim.flapPosition * AIRLINER_FLAP_DROOP
+    })
+    built.spoilers.flat().forEach((spoiler, i) => {
+      const panel = spoilers.current[i]
+      if (panel) panel.rotation.x = spoiler.rest - sim.speedBrakePosition * SPOILER_LIFT
+    })
     if (stabs.current) stabs.current.rotation.x = -pilot.controls.pitch * 0.12
     // Gear legs swing sideways into the wing roots or the fuselage, the nose leg forward
     const retract = (1 - sim.gearPosition) * QUARTER_TURN
@@ -1449,9 +1204,15 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
 
   const [nose, leftMain, rightMain] = spec.contactPoints.map(point => point.position)
   const tyre = -nose.y * 0.16
-  /** Gear leg with a truck of wheels. `pairs` is how many axles the truck has. */
+  /**
+   * Gear leg with a truck of wheels. `pairs` is how many axles the truck has. The leg hangs
+   * from a housing, slides on a bright oleo, and is held by a brace.
+   */
   const leg = (index: number, bottom: Vector3, pairs: number, mountY: number) => {
-    const drop = bottom.y + tyre - mountY
+    const size = index === 0 ? tyre * 0.8 : tyre
+    const drop = bottom.y + size - mountY
+    const spread = size * 2.3
+    const truck = (pairs - 1) * spread
     return (
       <group
         key={index}
@@ -1460,14 +1221,41 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         }}
         position={[bottom.x, mountY, bottom.z]}
       >
-        <Strut from={[0, 0, 0]} to={[0, drop, 0]} radius={tyre * 0.22} material={paint.dark} />
+        <Strut from={[0, 0, 0]} to={[0, drop * 0.6, 0]} radius={size * 0.24} material={extra.leg} />
+        <Strut
+          from={[0, drop * 0.6, 0]}
+          to={[0, drop, 0]}
+          radius={size * 0.15}
+          material={paint.metal}
+        />
+        <Strut
+          from={[0, drop * 0.5, 0]}
+          to={[0, drop * 0.05, index === 0 ? -size * 1.7 : size * 1.9]}
+          radius={size * 0.09}
+          material={extra.leg}
+        />
+        {pairs > 1 && (
+          <mesh castShadow material={extra.leg} position={[0, drop, 0]}>
+            <boxGeometry args={[size * 0.3, size * 0.3, truck + size * 0.6]} />
+          </mesh>
+        )}
         {wheelSpots(pairs).map(([side, axle]) => (
           <Wheel
             key={`${axle} ${side}`}
-            position={[side * tyre * 0.75, drop, (axle - (pairs - 1) / 2) * tyre * 2.3]}
-            radius={index === 0 ? tyre * 0.8 : tyre}
+            position={[side * size * 0.62, drop, (axle - (pairs - 1) / 2) * spread]}
+            radius={size}
             material={paint.dark}
           />
+        ))}
+        {Array.from({ length: pairs }, (_, axle) => axle).map(axle => (
+          <mesh
+            key={axle}
+            material={extra.leg}
+            position={[0, drop, (axle - (pairs - 1) / 2) * spread]}
+            rotation-z={QUARTER_TURN}
+          >
+            <cylinderGeometry args={[size * 0.12, size * 0.12, size * 1.3, 8]} />
+          </mesh>
         ))}
       </group>
     )
@@ -1477,191 +1265,135 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
 
   /** Propeller on the front of a nacelle: a spinner, blades, and a blurred disc. */
   const propeller = (index: number) =>
-    props && (
+    props &&
+    built.turboprop && (
       <group
         ref={group => {
           propellers.current[index] = group
         }}
-        position={[0, 0, -0.35]}
+        position={[0, -shape.engineRadius * 0.08, 0]}
       >
-        <mesh castShadow material={paint.body} rotation-x={-QUARTER_TURN}>
-          <coneGeometry args={[shape.engineRadius * 0.55, 1.1, 16]} />
-        </mesh>
+        <mesh castShadow material={paint.body} geometry={built.turboprop.spinner} />
         <group
           ref={group => {
             blades.current[index] = group
           }}
+          position={[0, 0, -0.22]}
         >
-          {/* Each blade reaches from the hub to its tip */}
           {Array.from(
             { length: props.blades },
             (_, blade) => (blade / props.blades) * Math.PI * 2
           ).map(angle => (
-            <group key={angle} rotation-z={angle}>
-              <mesh castShadow material={paint.dark} position={[0, props.radius / 2, 0]}>
-                <boxGeometry args={[0.24, props.radius, 0.05]} />
-              </mesh>
-            </group>
+            <mesh
+              key={angle}
+              castShadow
+              material={paint.dark}
+              geometry={built.turboprop?.blade}
+              rotation-z={angle}
+            />
           ))}
         </group>
         <group
           ref={group => {
             blurs.current[index] = group
           }}
+          position={[0, 0, -0.22]}
         >
-          <mesh material={disc}>
-            <circleGeometry args={[props.radius, 32]} />
+          <mesh material={extra.disc}>
+            <circleGeometry args={[props.radius, 40]} />
           </mesh>
         </group>
       </group>
     )
 
-  /** Engine nacelle at (x, z) on one side: a fan with a pylon, or a propeller nacelle. */
-  const nacelle = (x: number, z: number, sign: number, index: number) => {
-    const wingUnder = wing.y + x * Math.sin(wing.dihedral) - built.thick
-    if (props) {
-      // A slim nacelle hangs under the high wing and runs back past its trailing edge
-      return (
-        <group key={x} position={[x * sign, shape.engineY, z]}>
-          {propeller(index)}
-          <mesh
-            castShadow
-            material={paint.body}
-            position={[0, 0, shape.engineLength / 2]}
-            rotation-x={QUARTER_TURN}
-          >
-            <cylinderGeometry
-              args={[shape.engineRadius * 0.45, shape.engineRadius, shape.engineLength, 20]}
-            />
-          </mesh>
-          <mesh
-            castShadow
-            material={paint.body}
-            position={[0, (wingUnder - shape.engineY) / 2, shape.engineLength * 0.45]}
-          >
-            <boxGeometry
-              args={[
-                shape.engineRadius * 1.4,
-                Math.max(0.2, wingUnder - shape.engineY),
-                shape.engineLength * 0.6
-              ]}
-            />
-          </mesh>
-        </group>
-      )
-    }
+  /** Engine at (x, z) on one side: a fan in its nacelle on a pylon, or a propeller nacelle. */
+  const nacelle = (x: number, z: number, sign: number, index: number, pylon: number) => {
+    const { turbofan, turboprop } = built
     return (
       <group key={x} position={[x * sign, shape.engineY, z]}>
-        <mesh
-          castShadow
-          material={paint.body}
-          position={[0, 0, shape.engineLength / 2]}
-          rotation-x={QUARTER_TURN}
-        >
-          <cylinderGeometry
-            args={[shape.engineRadius * 0.7, shape.engineRadius, shape.engineLength, 28, 1, true]}
-          />
-        </mesh>
-        <mesh material={paint.accent} position={[0, 0, 0.15]} rotation-x={QUARTER_TURN}>
-          <cylinderGeometry
-            args={[shape.engineRadius * 1.02, shape.engineRadius * 0.96, 0.3, 28, 1, true]}
-          />
-        </mesh>
-        <mesh
-          material={paint.dark}
-          position={[0, 0, shape.engineLength * 0.12]}
-          rotation-y={Math.PI}
-        >
-          <circleGeometry args={[shape.engineRadius * 0.97, 28]} />
-        </mesh>
-        <mesh
-          material={paint.dark}
-          position={[0, 0, shape.engineLength * 1.02]}
-          rotation-x={QUARTER_TURN}
-        >
-          <coneGeometry args={[shape.engineRadius * 0.45, shape.engineLength * 0.45, 16]} />
-        </mesh>
-        {/* Pylon up to the wing */}
-        <mesh
-          castShadow
-          material={paint.body}
-          position={[
-            0,
-            (wingUnder - shape.engineY + shape.engineRadius) / 2,
-            shape.engineLength * 0.65
-          ]}
-        >
-          <boxGeometry
-            args={[
-              0.3,
-              Math.max(0.2, wingUnder - shape.engineY - shape.engineRadius * 0.6),
-              shape.engineLength * 0.9
-            ]}
-          />
-        </mesh>
+        {turboprop && (
+          <>
+            {propeller(index)}
+            <mesh castShadow material={paint.body} geometry={turboprop.nacelle} />
+            <mesh material={paint.dark} geometry={turboprop.intake} />
+          </>
+        )}
+        {turbofan && built.fanSkin && (
+          <>
+            <mesh castShadow material={paint.body} geometry={turbofan.cowl} />
+            <mesh castShadow material={paint.metal} geometry={turbofan.lip} />
+            <mesh material={extra.duct} geometry={turbofan.duct} />
+            <mesh material={built.fanSkin} geometry={turbofan.fan} />
+            <mesh material={paint.dark} geometry={turbofan.spinner} />
+            <mesh castShadow material={extra.hot} geometry={turbofan.core} />
+            <mesh castShadow material={paint.body} geometry={built.pylons[pylon]} />
+          </>
+        )}
       </group>
     )
   }
 
   const wingPart = (side: 0 | 1) => {
     const sign = side === 1 ? 1 : -1
-    const tipSize = wing.tipChord
     const count = shape.engines.length
+    const tipY = form.height(wing.halfSpan)
+    const tip = built.tips[side]
+    const main = side === 1 ? rightMain : leftMain
     return (
       <>
         <group position={[0, wing.y, 0]} rotation-z={wing.dihedral * sign}>
-          <mesh castShadow material={paint.body} geometry={built.wings[side]} />
-          <group
-            ref={group => {
-              flaps.current[side] = group
-            }}
-          >
-            <mesh castShadow material={paint.body} geometry={built.flaps[side]} />
-          </group>
-          <group
-            ref={group => {
-              spoilers.current[side] = group
-            }}
-          >
-            <mesh material={paint.accent} geometry={built.spoilers[side]} />
-          </group>
+          <mesh castShadow material={built.wingSkin} geometry={built.wings[side]} />
+          {built.canoes[side] && (
+            <mesh castShadow material={extra.panel} geometry={built.canoes[side] ?? undefined} />
+          )}
+          {built.flaps[side].map((flap, i) => (
+            <group key={flap.pivot[0]} position={flap.pivot} rotation-y={flap.sweep}>
+              <group
+                ref={group => {
+                  flaps.current[side * 2 + i] = group
+                }}
+              >
+                <mesh castShadow material={extra.panel} geometry={flap.geometry} />
+              </group>
+            </group>
+          ))}
+          {built.spoilers[side].map((spoiler, i) => (
+            <group key={spoiler.pivot[0]} position={spoiler.pivot} rotation-y={spoiler.sweep}>
+              <group rotation-z={spoiler.rise}>
+                <group
+                  ref={group => {
+                    spoilers.current[side * built.spoilers[0].length + i] = group
+                  }}
+                  rotation-x={spoiler.rest}
+                >
+                  <mesh material={extra.panel} geometry={spoiler.geometry} />
+                </group>
+              </group>
+            </group>
+          ))}
           {/* The outer wing turns about its hinge when the tips fold */}
           <group
             ref={group => {
               tips.current[side] = group
             }}
-            position={[built.hinge * sign, 0, 0]}
+            position={[built.hinge * sign, form.height(built.hinge), 0]}
           >
-            <group position={[-built.hinge * sign, 0, 0]}>
-              <mesh castShadow material={paint.body} geometry={built.tips[side]} />
-              {/* Wingtip device: a blended sharklet, or a split scimitar above and below */}
-              {wing.tip !== 'raked' && wing.tip !== 'plain' && (
-                <mesh
-                  castShadow
-                  material={paint.accent}
-                  position={[
-                    wing.halfSpan * sign,
-                    wing.tip === 'sharklet' ? tipSize * 0.6 : 0,
-                    wing.tipZ + tipSize * 0.7
-                  ]}
-                  rotation-z={wing.tip === 'sharklet' ? -0.25 * sign : 0}
-                >
-                  <boxGeometry
-                    args={[0.12, tipSize * (wing.tip === 'sharklet' ? 1.3 : 1.6), tipSize * 0.75]}
-                  />
-                </mesh>
+            <group position={[-built.hinge * sign, -form.height(built.hinge), 0]}>
+              {/* Past the hinge or the tip: a folding tip, a winglet, or a split scimitar */}
+              {tip && (
+                <mesh castShadow material={wing.fold ? extra.panel : paint.accent} geometry={tip} />
               )}
               <mesh
                 material={side === 1 ? paint.green : paint.red}
-                position={[wing.halfSpan * sign, 0, wing.tipZ]}
+                position={[wing.halfSpan * sign, tipY, form.leading(wing.halfSpan) + 0.1]}
               >
-                <sphereGeometry args={[0.16, 8, 6]} />
+                <sphereGeometry args={[0.14, 8, 6]} />
               </mesh>
               <group
                 ref={group => {
                   strobes.current[side] = group
                 }}
-                position={[wing.halfSpan * sign, 0, wing.tipZ + tipSize]}
+                position={[wing.halfSpan * sign, tipY, form.trailing(wing.halfSpan)]}
               >
                 <mesh>
                   <sphereGeometry args={[0.2, 8, 6]} />
@@ -1673,17 +1405,21 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         </group>
         {/* Engines are numbered from the left wingtip, matching the flight model */}
         {shape.engines.map(([x, z], k) =>
-          nacelle(x, z, sign, side === 1 ? count + k : count - 1 - k)
+          nacelle(x, z, sign, side === 1 ? count + k : count - 1 - k, k)
         )}
-        {leg(side + 1, side === 1 ? rightMain : leftMain, shape.mainAxles, mainMount)}
+        {leg(side + 1, main, shape.mainAxles, mainMount)}
         {highWing && (
           <mesh
             castShadow
             material={paint.body}
-            position={[radius * 0.78 * sign, -radius * 0.62, (side === 1 ? rightMain : leftMain).z]}
-            scale={[radius * 0.32, radius * 0.38, radius * 1.6]}
+            position={[radius * 0.78 * sign, -radius * 0.62, main.z]}
+            scale={[
+              radius * 0.32,
+              radius * 0.38,
+              Math.max(radius * 1.6, shape.mainAxles * tyre * 1.9)
+            ]}
           >
-            <sphereGeometry args={[1, 16, 10]} />
+            <sphereGeometry args={[1, 20, 12]} />
           </mesh>
         )}
         <group
@@ -1711,6 +1447,7 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
     <group ref={airframe.root}>
       <Part airframe={airframe} name="fuselage">
         <mesh castShadow material={built.skin} geometry={built.fuselage.body} />
+        <mesh castShadow material={highWing ? paint.body : extra.belly} geometry={built.fairing} />
         {built.hump && built.humpSkin && (
           <mesh castShadow material={built.humpSkin} geometry={built.hump} />
         )}
@@ -1747,7 +1484,7 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
                   {endFin && shape.endFins && (
                     <mesh
                       castShadow
-                      material={paint.body}
+                      material={shape.twinTail ? built.finSkin : paint.body}
                       geometry={endFin}
                       position={[built.stabTip.x * sign, -shape.endFins * 0.2, built.stabTip.z]}
                       rotation-z={-tilt}
@@ -1759,7 +1496,7 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
           </group>
         </group>
         {!shape.twinTail && (
-          <mesh castShadow material={paint.accent} geometry={built.fin} position={[0, finY, 0]} />
+          <mesh castShadow material={built.finSkin} geometry={built.fin} position={[0, finY, 0]} />
         )}
       </Part>
     </group>
@@ -1877,58 +1614,6 @@ function concordeLivery(paint: string, accent: string) {
   return texture
 }
 
-/** Spanwise wing stations from root to tip as [x, leading edge z, trailing edge z, thickness]. */
-type WingStation = [number, number, number, number]
-
-/**
- * One half of a wing as a solid of top and bottom skins between spanwise stations, thickest
- * a third of the way back and thin at both edges. `side` -1 mirrors it to the left, and
- * `skins` picks the top, the bottom, or both, so the two can take different paint.
- */
-function wingGeometry(
-  stations: WingStation[],
-  side: 1 | -1,
-  skins: 'both' | 'top' | 'bottom' = 'both'
-) {
-  const positions: number[] = []
-  const quad = (a: number[], b: number[], c: number[], d: number[]) => {
-    // Two triangles a-b-c and a-c-d, wound to face outward on the right half
-    const order = side === 1 ? [a, b, c, a, c, d] : [a, c, b, a, d, c]
-    for (const point of order) positions.push(point[0] * side, point[1], point[2])
-  }
-  const signs = skins === 'both' ? [1, -1] : [skins === 'top' ? 1 : -1]
-  for (let i = 0; i < stations.length - 1; i++) {
-    const [x1, le1, te1, t1] = stations[i]
-    const [x2, le2, te2, t2] = stations[i + 1]
-    const mid1 = le1 + (te1 - le1) * 0.35
-    const mid2 = le2 + (te2 - le2) * 0.35
-    for (const sign of signs) {
-      const y1 = (sign * t1) / 2
-      const y2 = (sign * t2) / 2
-      const front = [
-        [x1, 0, le1],
-        [x1, y1, mid1],
-        [x2, y2, mid2],
-        [x2, 0, le2]
-      ]
-      const back = [
-        [x1, y1, mid1],
-        [x1, 0, te1],
-        [x2, 0, te2],
-        [x2, y2, mid2]
-      ]
-      for (const panel of [front, back]) {
-        if (sign === 1) quad(panel[0], panel[1], panel[2], panel[3])
-        else quad(panel[0], panel[3], panel[2], panel[1])
-      }
-    }
-  }
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
-  geometry.computeVertexNormals()
-  return geometry
-}
-
 /** The stations between `from` and `to` metres out, cut exactly at both ends. */
 function wingSlice(stations: WingStation[], from: number, to: number): WingStation[] {
   const at = (x: number): WingStation => {
@@ -1947,14 +1632,33 @@ function ConcordeModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
   const built = useMemo(
     () => ({
       fuselage: concordeFuselage(),
-      skin: new MeshStandardMaterial({
-        map: concordeLivery(shape.paint, shape.accent),
-        roughness: 0.35,
-        metalness: 0.1
-      }),
+      skin: shiny(
+        new MeshStandardMaterial({
+          map: concordeLivery(shape.paint, shape.accent),
+          roughness: 0.35,
+          metalness: 0.1
+        }),
+        0.5
+      ),
+      // Two engines share each long nacelle under the wing: square, with rounded corners
+      nacelle: loftGeometry(
+        smoothSections(
+          [
+            [7.05, 1.5, 0.78, -0.72, 7],
+            [16, 1.55, 0.8, -0.78, 6],
+            [24, 1.5, 0.8, -0.75, 5],
+            [26.55, 1.36, 0.72, -0.62, 4.5]
+          ],
+          2
+        ),
+        7.05,
+        26.55,
+        undefined,
+        24
+      ),
       wings: [wingGeometry(CONCORDE_WING, -1), wingGeometry(CONCORDE_WING, 1)],
       elevons: ELEVONS.map(([inner, outer]) =>
-        plateGeometry(
+        foilPlate(
           [
             [inner, 0],
             [outer, 0],
@@ -1964,7 +1668,7 @@ function ConcordeModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
           0.1
         )
       ),
-      fin: plateGeometry(
+      fin: foilPlate(
         [
           [0, 15.5],
           [8.6, 25.4],
@@ -1973,7 +1677,7 @@ function ConcordeModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         ],
         0.38
       ).rotateZ(QUARTER_TURN),
-      rudder: plateGeometry(
+      rudder: foilPlate(
         [
           [0.2, 0],
           [8.4, 0],
@@ -2103,12 +1807,7 @@ function ConcordeModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         </group>
         {/* Two engines side by side in one nacelle, with intakes ahead of the wing's spar */}
         <group position={[nacelleX, shape.engineY, 0]}>
-          <mesh castShadow material={paint.body} position={[0, 0, 16.8]}>
-            <boxGeometry args={[3.1, 1.55, 19.5]} />
-          </mesh>
-          <mesh castShadow material={paint.body} position={[0, 0.55, 16.8]}>
-            <boxGeometry args={[2.6, 0.5, 19.5]} />
-          </mesh>
+          <mesh castShadow material={paint.body} geometry={built.nacelle} />
           {[-0.78, 0.78].map(x => (
             <group key={x} position={[x, 0, 0]}>
               {/* Intake mouth, raked back at the bottom */}
@@ -2232,45 +1931,13 @@ function bomberEdges(outline: [number, number][], x: number) {
  * stations' thickness: deepest a third of the way back, thin at both edges.
  */
 export function flyingWingGeometry(shape: BomberShape, from: number, to: number, side: 1 | -1) {
-  const positions: number[] = []
-  const quad = (a: number[], b: number[], c: number[], d: number[]) => {
-    const order = side === 1 ? [a, b, c, a, c, d] : [a, c, b, a, d, c]
-    for (const point of order) positions.push(point[0] * side, point[1], point[2])
-  }
-  const stations = BOMBER_STATIONS.filter(([x]) => x >= from && x <= to)
-  for (let i = 0; i < stations.length - 1; i++) {
-    const [x1, top1, bottom1] = stations[i]
-    const [x2, top2, bottom2] = stations[i + 1]
-    const one = bomberEdges(shape.outline, x1)
-    const two = bomberEdges(shape.outline, x2)
-    const mid1 = one.lead + (one.trail - one.lead) * 0.33
-    const mid2 = two.lead + (two.trail - two.lead) * 0.33
-    for (const [y1, y2, up] of [
-      [top1, top2, true],
-      [-bottom1, -bottom2, false]
-    ] as const) {
-      const front = [
-        [x1, 0, one.lead],
-        [x1, y1, mid1],
-        [x2, y2, mid2],
-        [x2, 0, two.lead]
-      ]
-      const back = [
-        [x1, y1, mid1],
-        [x1, 0, one.trail],
-        [x2, 0, two.trail],
-        [x2, y2, mid2]
-      ]
-      for (const panel of [front, back]) {
-        if (up) quad(panel[0], panel[1], panel[2], panel[3])
-        else quad(panel[0], panel[3], panel[2], panel[1])
-      }
-    }
-  }
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
-  geometry.computeVertexNormals()
-  return geometry
+  return thickWingGeometry(
+    BOMBER_STATIONS.filter(([x]) => x >= from && x <= to).map(([x, top, bottom]) => {
+      const { lead, trail } = bomberEdges(shape.outline, x)
+      return [x, lead, trail, top, bottom]
+    }),
+    side
+  )
 }
 
 /**
@@ -2284,7 +1951,7 @@ function BomberModel({ spec, shape }: { spec: AircraftSpec; shape: BomberShape }
   const built = useMemo(() => {
     const surface = (from: number, to: number) => {
       const length = to - from
-      return plateGeometry(
+      return foilPlate(
         [
           [0, 0],
           [length, 0],
@@ -2503,64 +2170,6 @@ function BomberModel({ spec, shape }: { spec: AircraftSpec; shape: BomberShape }
   )
 }
 
-/** Cross-section of a lofted body: z, half width, top and bottom heights, and squareness. */
-type Section = [z: number, halfWidth: number, top: number, bottom: number, square: number]
-
-/** The section at `z`, interpolated between the two around it. */
-function sectionAt(sections: Section[], z: number): Section {
-  const i = Math.max(0, sections.findIndex(([next]) => next >= z) - 1)
-  const [a, b] = [sections[i], sections[Math.min(i + 1, sections.length - 1)]]
-  const t = b[0] === a[0] ? 0 : (z - a[0]) / (b[0] - a[0])
-  const mix = (k: 1 | 2 | 3 | 4) => a[k] + (b[k] - a[k]) * t
-  return [z, mix(1), mix(2), mix(3), mix(4)]
-}
-
-/**
- * Skin of a body through `sections` from `from` to `to` along it. Each section is a
- * superellipse: 2 is an ellipse, higher is squarer. `arc` limits the skin to a band of
- * angles around the body, measured from the belly toward the right side, so stripes and
- * a dark belly can take their own paint.
- */
-function loftGeometry(
-  sections: Section[],
-  from: number,
-  to: number,
-  arc: [number, number] = [0, Math.PI * 2]
-) {
-  const around = 32
-  const rings = [from, ...sections.map(([z]) => z).filter(z => z > from && z < to), to]
-  const positions: number[] = []
-  for (const z of rings) {
-    const [, halfWidth, top, bottom, square] = sectionAt(sections, z)
-    const centre = (top + bottom) / 2
-    const half = (top - bottom) / 2
-    const power = 2 / square
-    for (let j = 0; j <= around; j++) {
-      const angle = arc[0] + ((arc[1] - arc[0]) * j) / around
-      const sin = Math.sin(angle)
-      const cos = Math.cos(angle)
-      positions.push(
-        halfWidth * Math.sign(sin) * Math.abs(sin) ** power,
-        centre - half * Math.sign(cos) * Math.abs(cos) ** power,
-        z
-      )
-    }
-  }
-  const index: number[] = []
-  for (let i = 0; i < rings.length - 1; i++) {
-    for (let j = 0; j < around; j++) {
-      const a = i * (around + 1) + j
-      const b = a + around + 1
-      index.push(a, a + 1, b, b, a + 1, b + 1)
-    }
-  }
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
-  geometry.setIndex(index)
-  geometry.computeVertexNormals()
-  return geometry
-}
-
 // The P-51D's fuselage from the propeller back, the belly radiator scoop, and the wing
 const MUSTANG_BODY: Section[] = [
   [-3.45, 0.3, 0.28, -0.34, 2],
@@ -2630,7 +2239,7 @@ function MustangModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerSha
       [0.15, 0.5]
     ]
     const surface = (length: number, chord: number) =>
-      plateGeometry(
+      foilPlate(
         [
           [0, 0],
           [length, 0],
@@ -2659,7 +2268,9 @@ function MustangModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerSha
       black: new MeshStandardMaterial({ color: '#151617', roughness: 0.6 }),
       olive: new MeshStandardMaterial({ color: '#4b4f32', roughness: 0.8 }),
       yellow: new MeshStandardMaterial({ color: '#f2c230', roughness: 0.5 }),
-      metal: new MeshStandardMaterial({ color: shape.paint, roughness: 0.4, metalness: 0.35 }),
+      metal: shiny(
+        new MeshStandardMaterial({ color: shape.paint, roughness: 0.28, metalness: 0.92 })
+      ),
       disc: new MeshStandardMaterial({
         color: '#cfd4d8',
         transparent: true,
@@ -2683,9 +2294,9 @@ function MustangModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerSha
       tailCone: loftGeometry(MUSTANG_BODY, 4.6, 5.98),
       scoop: loftGeometry(MUSTANG_SCOOP, 0.25, 3.4),
       wings: [wingBands(-1), wingBands(1)],
-      stabs: [plateGeometry(mirrored(stab), 0.09), plateGeometry(stab, 0.09)],
-      elevators: [plateGeometry(mirrored(elevator), 0.05), plateGeometry(elevator, 0.05)],
-      fin: plateGeometry(
+      stabs: [foilPlate(mirrored(stab), 0.09), foilPlate(stab, 0.09)],
+      elevators: [foilPlate(mirrored(elevator), 0.05), foilPlate(elevator, 0.05)],
+      fin: foilPlate(
         [
           [0, 3.3],
           [0.35, 4.55],
@@ -2696,7 +2307,7 @@ function MustangModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerSha
         ],
         0.1
       ).rotateZ(QUARTER_TURN),
-      rudder: plateGeometry(
+      rudder: foilPlate(
         [
           [0, 0],
           [1.5, 0],
@@ -2705,7 +2316,18 @@ function MustangModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerSha
         ],
         0.06
       ).rotateZ(QUARTER_TURN),
-      surfaces: MUSTANG_SURFACES.map(([from, to, chord]) => surface(to - from, chord))
+      surfaces: MUSTANG_SURFACES.map(([from, to, chord]) => surface(to - from, chord)),
+      // A long pointed spinner over the hub of the four blades
+      spinner: latheGeometry(
+        [
+          [0.001, -0.62],
+          [0.1, -0.52],
+          [0.22, -0.28],
+          [0.3, 0.02],
+          [0.3, 0.1]
+        ],
+        20
+      )
     }
   }, [shape.paint])
   useDisposal(built)
@@ -2882,14 +2504,7 @@ function MustangModel({ spec, shape }: { spec: AircraftSpec; shape: PropellerSha
           <boxGeometry args={[0.16, 0.1, 0.4]} />
         </mesh>
         <group ref={propeller} position={[0, 0.02, shape.noseZ + 0.4]}>
-          <mesh
-            castShadow
-            material={paint.accent}
-            position={[0, 0, -0.2]}
-            rotation-x={-QUARTER_TURN}
-          >
-            <coneGeometry args={[0.3, 0.45, 20]} />
-          </mesh>
+          <mesh castShadow material={paint.accent} geometry={built.spinner} />
           <group ref={blades}>
             {[0, 1, 2, 3].map(i => (
               <group key={i} rotation-z={(i * Math.PI) / 2}>
@@ -3041,7 +2656,7 @@ function ShuttleModel({ spec, shape }: { spec: AircraftSpec; shape: ShuttleShape
         bottom: wingGeometry(SHUTTLE_WING, side, 'bottom')
       })),
       elevons: SHUTTLE_ELEVONS.map(([from, to]) =>
-        plateGeometry(
+        foilPlate(
           [
             [0, 0],
             [to - from, 0],
@@ -3051,7 +2666,7 @@ function ShuttleModel({ spec, shape }: { spec: AircraftSpec; shape: ShuttleShape
           0.16
         )
       ),
-      fin: plateGeometry(
+      fin: foilPlate(
         [
           [0, 5.8],
           [8, 13.6],
@@ -3060,7 +2675,7 @@ function ShuttleModel({ spec, shape }: { spec: AircraftSpec; shape: ShuttleShape
         ],
         0.45
       ).rotateZ(QUARTER_TURN),
-      rudder: plateGeometry(
+      rudder: foilPlate(
         [
           [0, 0],
           [RUDDER_HINGE, 0],
@@ -3287,22 +2902,6 @@ export const BLACK_HAWK_LIGHTS = {
   tail: new Vector3(0, 1, 10.2),
   top: new Vector3(0, 2.66, 9.75)
 }
-
-/** `sections` grown outward by `by` metres all round, for panels laid over the skin. */
-const grown = (sections: Section[], by: number): Section[] =>
-  sections.map(([z, halfWidth, top, bottom, square]) => [
-    z,
-    halfWidth + by,
-    top + by,
-    bottom - by,
-    square
-  ])
-
-/** A band of angles around a lofted body on the right side and, mirrored, on the left. */
-const bothSides = (from: number, to: number): [number, number][] => [
-  [from, to],
-  [Math.PI * 2 - to, Math.PI * 2 - from]
-]
 
 /** Angles of `count` blades spaced evenly round a hub. */
 const spokes = (count: number) => Array.from({ length: count }, (_, i) => (i * Math.PI * 2) / count)

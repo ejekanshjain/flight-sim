@@ -8,8 +8,9 @@ import { BufferGeometry, LineSegments, Material, Mesh, Texture } from 'three'
 export function disposeAll(value: unknown) {
   if (value instanceof BufferGeometry || value instanceof Texture) value.dispose()
   else if (value instanceof Material) {
-    for (const property of Object.values(value)) {
-      if (property instanceof Texture) property.dispose()
+    // The picture of the sky a shiny material mirrors is shared, so it stays
+    for (const [name, property] of Object.entries(value)) {
+      if (property instanceof Texture && name !== 'envMap') property.dispose()
     }
     value.dispose()
   } else if (value instanceof Mesh || value instanceof LineSegments) {

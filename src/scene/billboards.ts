@@ -34,17 +34,22 @@ const VERTEX = /* glsl */ `
   varying float vGlow;
   varying float vDistance;
   #ifdef CLOUD_LIGHT
+    uniform vec3 sunDirection;
     varying vec3 vCenter;
+    varying float vSunSide;
   #endif
   ${LOG_DEPTH_VERTEX_PARS}
   void main() {
-    #ifdef CLOUD_LIGHT
-      vCenter = center;
-    #endif
     vec4 eye = viewMatrix * vec4(center, 1.0);
     float c = cos(info.y);
     float s = sin(info.y);
-    eye.xy += vec2(position.x * c - position.y * s, position.x * s + position.y * c) * info.x;
+    vec2 corner = vec2(position.x * c - position.y * s, position.x * s + position.y * c);
+    #ifdef CLOUD_LIGHT
+      vCenter = center;
+      // From -1 on the side of the puff away from the sun to 1 on the side facing it
+      vSunSide = dot(corner, (viewMatrix * vec4(sunDirection, 0.0)).xy) * 2.0;
+    #endif
+    eye.xy += corner * info.x;
     vUv = position.xy + 0.5;
     vTint = tint;
     vAlpha = info.z;
@@ -71,6 +76,7 @@ const FRAGMENT = /* glsl */ `
     uniform vec3 sunColor;
     uniform vec3 sunGlow;
     varying vec3 vCenter;
+    varying float vSunSide;
   #endif
   ${HAZE_GLSL}
   ${LOG_DEPTH_FRAGMENT_PARS}
@@ -83,9 +89,11 @@ const FRAGMENT = /* glsl */ `
     #ifdef CLOUD_LIGHT
       // Puffs high in a cloud are tinted brighter, so the tint tells the top from the base
       float top = clamp((vTint.g - 0.55) / 0.5, 0.0, 1.0);
-      // Darker undersides, and tops warmed by a low sun at sunrise and sunset
-      lit *= mix(0.78, 1.04, top);
-      lit += sunGlow * top * 0.7;
+      // Blue-grey undersides in the shade, and tops warmed by a low sun at sunrise and sunset
+      lit *= mix(vec3(0.7, 0.74, 0.82), vec3(1.05), top);
+      // Each puff is brighter on its sunward side, which gives the cloud its volume
+      lit *= 1.0 + vSunSide * 0.16;
+      lit += sunGlow * (0.25 + 0.75 * top) * (0.6 + 0.5 * vSunSide);
       // Silver lining: thin edges glow when the cloud stands between the camera and the sun
       float toward = max(dot(normalize(vCenter - cameraPosition), sunDirection), 0.0);
       float edge = 1.0 - texture2D(map, vUv).a;

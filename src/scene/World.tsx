@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useMemo, useRef } from 'react'
+import { Fragment, useEffect, useMemo, useRef } from 'react'
 import {
   BackSide,
   BufferAttribute,
@@ -16,6 +16,7 @@ import {
   Mesh,
   MeshLambertMaterial,
   MeshStandardMaterial,
+  OctahedronGeometry,
   Quaternion,
   ShaderMaterial,
   Sphere,
@@ -25,10 +26,12 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { game, useGame } from '../game/game'
 import { CELL, GRID, groundColor, HEIGHTS, heightAt, WORLD_SIZE } from '../world/island'
+import { buildLandCover, MAX_SLOPE } from '../world/landcover'
 import { seededRandom } from '../world/noise'
 import { TREES } from '../world/scenery'
 import {
   clearSkyUniform,
+  cloudLight,
   fogUniform,
   HAZE_GLSL,
   horizon,
@@ -66,64 +69,126 @@ const SKY_FRAGMENT = /* glsl */ `
   uniform vec3 sunColor;
   uniform vec3 sunDirection;
   uniform vec3 sunGlow;
+  uniform vec3 daylight;
+  uniform sampler2D detailMap;
   uniform float night;
-  // 1 under a clear sky, 0 in fog, where the sun, moon, and stars cannot be seen
+  uniform float time;
+  // 1 under a clear sky, 0 in fog or under cloud, where the sun, moon, and stars cannot be seen
   uniform float clearSky;
   varying vec3 vDirection;
   ${SKY_GLSL}
   float hash(vec3 p) {
     return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
   }
+  /** Points of light in sky cells of 1 / cells radians: brightness, and a tint in w. */
+  vec2 stars(vec3 direction, float cells, float share) {
+    vec3 cell = floor(direction * cells);
+    float lit = step(1.0 - share, hash(cell));
+    float spot = 1.0 - smoothstep(0.06, 0.32, length(fract(direction * cells) - 0.5));
+    float twinkle = 0.78 + 0.22 * sin(time * (2.0 + 3.0 * hash(cell + 3.0)) + hash(cell + 5.0) * 40.0);
+    return vec2(lit * spot * twinkle * (0.35 + hash(cell + 7.0)), hash(cell + 11.0));
+  }
   ${LOG_DEPTH_FRAGMENT_PARS}
   void main() {
     ${LOG_DEPTH_FRAGMENT}
     vec3 direction = normalize(vDirection);
     vec3 color = skyColor(direction);
-    float sun = max(dot(direction, sunDirection), 0.0);
+    float toSun = dot(direction, sunDirection);
+    float sun = max(toSun, 0.0);
     float up = max(direction.y, 0.0);
-    // Sun disc, a tight glare around it, and a wide glow. At night the disc is the moon.
-    float glare = 1.0 - night * 0.9;
-    color += clearSky * sunColor * (smoothstep(0.99955, 0.9998, sun) * mix(8.0, 1.6, night) + pow(sun, 260.0) * 0.9 * glare + pow(sun, 9.0) * 0.16 * glare);
-    // Sunrise and sunset colour the horizon on the sun's side of the sky
-    color += sunGlow * pow(sun, 3.0) * exp(-up * 5.0) * 2.0;
-    // Stars: a few sky cells hold a point of light, fainter toward the hazy horizon
-    vec3 cell = floor(direction * 260.0);
-    float star = step(0.9965, hash(cell));
-    float spot = 1.0 - smoothstep(0.08, 0.3, length(fract(direction * 260.0) - 0.5));
-    color += clearSky * vec3(0.9, 0.93, 1.0) * star * spot * night * smoothstep(0.02, 0.25, up) * (0.4 + hash(cell + 7.0));
+    float day = 1.0 - night;
+
+    // The sky is paler toward the sun, where the air scatters its light forward
+    color += horizonColor * (pow(sun, 5.0) * 0.1 + pow(sun, 28.0) * 0.12) * day * clearSky;
+    // Sunrise and sunset: orange low on the sun's side, pink above it, and a faint rose
+    // band over the far horizon
+    color += sunGlow * (pow(sun, 3.0) * exp(-up * 5.0) * 2.4 + exp(-up * 14.0) * 0.25);
+    color += sunGlow.rbg * vec3(0.9, 0.5, 0.45) * pow(sun, 2.5) * exp(-up * 2.6) * 0.22;
+    color += sunGlow.r * vec3(0.5, 0.3, 0.42) * (1.0 - smoothstep(-0.9, 0.2, toSun)) * exp(-abs(up - 0.1) * 9.0) * 0.22;
+
+    // Thin, streaky cirrus on a flat layer far above, lit by the day and warmed by a low sun
+    vec2 layer = direction.xz / (max(direction.y, 0.0) + 0.14);
+    vec2 drift = vec2(time * 0.0007, time * 0.0002);
+    vec4 cover = texture2D(detailMap, layer * 0.026 + 0.2 + drift * 0.3);
+    // The streaks bend with the broad pattern, so they do not run dead straight
+    layer += (cover.rg - 0.5) * 1.6;
+    float streaks = texture2D(detailMap, layer * vec2(0.08, 0.2) + drift).a;
+    float wisps = texture2D(detailMap, layer * vec2(0.23, 0.47) - drift * 2.0).b;
+    float cirrus = smoothstep(0.42, 0.9, streaks * 0.62 + wisps * 0.38) * smoothstep(0.38, 0.75, cover.a);
+    cirrus *= smoothstep(0.02, 0.22, direction.y) * clearSky;
+    vec3 cirrusLight = daylight * 1.08 + sunGlow * (0.12 + 1.1 * pow(sun, 2.0)) + sunColor * pow(sun, 12.0) * 0.3 * day;
+    color = mix(color, cirrusLight, cirrus * 0.55);
+
+    if (night < 0.5) {
+      // Sun: a hot disc with a soft limb, a tight glare around it, and a wide glow
+      float disc = smoothstep(0.99962, 0.99985, sun);
+      color += clearSky * sunColor * (disc * 9.0 + pow(sun, 900.0) * 1.2 + pow(sun, 200.0) * 0.35 + pow(sun, 18.0) * 0.08);
+    } else {
+      // Moon: a gibbous globe with grey seas, and a pale glow around it
+      vec3 right = normalize(cross(sunDirection, vec3(0.0, 1.0, 0.0)));
+      vec3 above = cross(right, sunDirection);
+      vec2 face = vec2(dot(direction, right), dot(direction, above)) / 0.024;
+      float rim = dot(face, face);
+      if (toSun > 0.0 && rim < 1.0) {
+        vec3 globe = vec3(face, sqrt(1.0 - rim));
+        float lit = smoothstep(-0.08, 0.3, dot(globe, normalize(vec3(0.62, 0.3, 0.72))));
+        float seas = textureLod(detailMap, face * 0.21 + 0.4, 0.0).a;
+        vec3 moon = vec3(1.0, 0.98, 0.92) * (0.62 + 0.5 * smoothstep(0.3, 0.7, seas)) * (0.03 + 0.97 * lit);
+        color = mix(color, moon * 1.15, clearSky * (1.0 - smoothstep(0.86, 1.0, rim)));
+      }
+      color += clearSky * sunColor * (pow(sun, 700.0) * 0.22 + pow(sun, 40.0) * 0.05);
+      // Stars: bright ones and faint ones, thicker along the Milky Way, fainter in the haze
+      float offBand = dot(direction, vec3(0.42, 0.44, -0.79));
+      float band = exp(-offBand * offBand * 16.0);
+      float dust = textureLod(detailMap, direction.xz * 1.3 + direction.y, 0.0).a;
+      vec2 bright = stars(direction, 190.0, 0.004);
+      vec2 faint = stars(direction, 420.0, 0.006 + 0.012 * band * dust);
+      vec3 starLight = mix(vec3(1.0, 0.86, 0.72), vec3(0.78, 0.87, 1.0), bright.y) * bright.x * 1.5;
+      starLight += vec3(0.86, 0.9, 1.0) * faint.x * 0.5;
+      starLight += vec3(0.5, 0.56, 0.72) * band * (0.25 + 0.75 * dust) * 0.045;
+      color += starLight * clearSky * (1.0 - cirrus * 0.8) * smoothstep(0.02, 0.3, up);
+    }
     gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `
 
-/** Sky dome with haze at the horizon and a sun, kept centred on the camera. */
+/** Sky dome with haze at the horizon, high cirrus, the sun, the moon, and stars. */
 export function Sky() {
   const mesh = useRef<Mesh>(null)
-  const uniforms = useMemo(
-    () => ({
-      zenithColor: { value: zenith },
-      horizonColor: { value: horizon },
-      sunColor: { value: sunColor },
-      sunDirection: { value: SUN_DIRECTION },
-      sunGlow: { value: sunGlow },
-      night: nightUniform,
-      clearSky: clearSkyUniform
-    }),
+  // Built by hand: the shared uniform objects must reach the shader as they are, so the
+  // night and fog values written into them each frame show up here
+  const material = useMemo(
+    () =>
+      new ShaderMaterial({
+        uniforms: {
+          zenithColor: { value: zenith },
+          horizonColor: { value: horizon },
+          sunColor: { value: sunColor },
+          sunDirection: { value: SUN_DIRECTION },
+          sunGlow: { value: sunGlow },
+          daylight: cloudLight,
+          detailMap: { value: detailTexture },
+          night: nightUniform,
+          time: { value: 0 },
+          clearSky: clearSkyUniform
+        },
+        vertexShader: SKY_VERTEX,
+        fragmentShader: SKY_FRAGMENT,
+        side: BackSide,
+        depthWrite: false,
+        fog: false
+      }),
     []
   )
-  useFrame(({ camera }) => mesh.current?.position.copy(camera.position))
+  useFrame(({ camera, clock }) => {
+    mesh.current?.position.copy(camera.position)
+    material.uniforms.time.value = clock.elapsedTime
+  })
   return (
-    <mesh ref={mesh} scale={40_000} renderOrder={-1} frustumCulled={false}>
+    <mesh ref={mesh} scale={40_000} renderOrder={-1} frustumCulled={false} material={material}>
       <sphereGeometry args={[1, 32, 24]} />
-      <shaderMaterial
-        uniforms={uniforms}
-        vertexShader={SKY_VERTEX}
-        fragmentShader={SKY_FRAGMENT}
-        side={BackSide}
-        depthWrite={false}
-        fog={false}
-      />
     </mesh>
   )
 }
@@ -170,14 +235,20 @@ export function Lights() {
 
 // The terrain and the forests are each split into this many regions per side
 const TERRAIN_REGIONS = 8
-const FOREST_REGIONS = 12
-// Forests farther than this from the camera are lost in the haze, so they are not drawn
-const FOREST_RANGE = 22_000
+// Regions whose nearest edge is farther than this are drawn at half detail
+const TERRAIN_DETAIL_RANGE = 7000
+const FOREST_REGIONS = 24
+// Trees farther than this from the camera are smaller than a pixel, and the canopy painted
+// on the ground stands in for them
+const FOREST_RANGE = 13_000
+// Within this distance trees take their full shape; beyond it a plain one
+const FOREST_DETAIL_RANGE = 1600
 
 function buildTerrain() {
   const side = GRID + 1
   const positions = new Float32Array(side * side * 3)
   const colors = new Float32Array(side * side * 3)
+  const cover = buildLandCover()
   const color = new Color()
   const rgb: [number, number, number] = [0, 0, 0]
   for (let j = 0; j < side; j++) {
@@ -188,7 +259,7 @@ function buildTerrain() {
       positions[vertex * 3] = x
       positions[vertex * 3 + 1] = HEIGHTS[vertex]
       positions[vertex * 3 + 2] = z
-      groundColor(x, z, rgb)
+      groundColor(x, z, rgb, cover[vertex * 4 + 1] / 255)
       color.setRGB(rgb[0], rgb[1], rgb[2], SRGBColorSpace)
       colors[vertex * 3] = color.r
       colors[vertex * 3 + 1] = color.g
@@ -214,19 +285,24 @@ function buildTerrain() {
   const whole = new BufferGeometry()
   whole.setAttribute('position', new BufferAttribute(positions, 3))
   whole.setAttribute('color', new BufferAttribute(colors, 3))
+  whole.setAttribute('cover', new BufferAttribute(cover, 4, true))
   whole.setIndex(new BufferAttribute(indices, 1))
   whole.computeVertexNormals()
 
   // Cut the terrain into square regions that share one set of vertices.
   // The renderer then skips every region that is out of view.
   const cells = GRID / TERRAIN_REGIONS
-  const regions: BufferGeometry[] = []
+  const regions: { near: BufferGeometry; far: BufferGeometry }[] = []
+  const sharing = () => {
+    const region = new BufferGeometry()
+    for (const name of ['position', 'color', 'normal', 'cover']) {
+      region.setAttribute(name, whole.getAttribute(name))
+    }
+    return region
+  }
   for (let regionJ = 0; regionJ < TERRAIN_REGIONS; regionJ++) {
     for (let regionI = 0; regionI < TERRAIN_REGIONS; regionI++) {
-      const region = new BufferGeometry()
-      for (const name of ['position', 'color', 'normal']) {
-        region.setAttribute(name, whole.getAttribute(name))
-      }
+      const region = sharing()
       const picked = new Uint32Array(cells * cells * 6)
       let low = Number.POSITIVE_INFINITY
       let high = Number.NEGATIVE_INFINITY
@@ -251,73 +327,256 @@ function buildTerrain() {
         ),
         Math.hypot(width * 0.75, (high - low) / 2 + 60)
       )
-      regions.push(region)
+      const far = sharing()
+      far.setIndex(
+        new BufferAttribute(coarseIndices(regionI * cells, regionJ * cells, cells, picked), 1)
+      )
+      far.boundingSphere = region.boundingSphere
+      regions.push({ near: region, far })
     }
   }
   return regions
 }
 
+/**
+ * Triangles for one terrain region at half detail, for drawing it far away. The outer ring
+ * of cells keeps every vertex, so the region still meets its neighbours without a gap.
+ * Inside it each triangle pair spans two cells, and the pairs along the ring fan out from
+ * their middle vertex to meet the ring's extra vertices. `full` holds the region's
+ * triangles at full detail, row by row.
+ */
+function coarseIndices(firstI: number, firstJ: number, cells: number, full: Uint32Array) {
+  const side = GRID + 1
+  const vertex = (i: number, j: number) => j * side + i
+  const out: number[] = []
+  const last = cells - 1
+  for (let j = 0; j < cells; j++) {
+    for (let i = 0; i < cells; i++) {
+      if (i !== 0 && j !== 0 && i !== last && j !== last) continue
+      const cell = (j * cells + i) * 6
+      for (let n = 0; n < 6; n++) out.push(full[cell + n])
+    }
+  }
+  for (let j = 1; j < last; j += 2) {
+    for (let i = 1; i < last; i += 2) {
+      const west = firstI + i
+      const north = firstJ + j
+      const a = vertex(west, north)
+      const b = vertex(west + 2, north)
+      const c = vertex(west, north + 2)
+      const d = vertex(west + 2, north + 2)
+      // Which sides of this pair lie against the ring
+      const sides = [i === 1, j === last - 2, i === last - 2, j === 1]
+      if (!sides.includes(true)) {
+        out.push(a, c, b, b, c, d)
+        continue
+      }
+      // Around the pair: west, south, east, then north, with the midpoint of each ring side
+      const around = [
+        a,
+        ...(sides[0] ? [vertex(west, north + 1)] : []),
+        c,
+        ...(sides[1] ? [vertex(west + 1, north + 2)] : []),
+        d,
+        ...(sides[2] ? [vertex(west + 2, north + 1)] : []),
+        b,
+        ...(sides[3] ? [vertex(west + 1, north)] : [])
+      ]
+      const middle = vertex(west + 1, north + 1)
+      around.forEach((corner, n) => {
+        out.push(middle, corner, around[(n + 1) % around.length])
+      })
+    }
+  }
+  return new Uint32Array(out)
+}
+
+/** A colour as a GLSL vector in the linear space the shaders work in. */
+function glsl(hex: string) {
+  const { r, g, b } = new Color(hex)
+  return `vec3(${r.toFixed(4)}, ${g.toFixed(4)}, ${b.toFixed(4)})`
+}
+
+const TERRAIN_PARS = /* glsl */ `
+  uniform sampler2D detailMap;
+  varying vec3 vGround;
+  // Forest canopy, farmland, steepness, and kept ground such as airport grass
+  varying vec4 vCover;
+  float hash21(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+  }
+  #ifdef GROUND_DETAIL
+    /** What grows in a field: pasture, green crops, straw, bare soil, or stubble. */
+    vec3 cropColor(float crop) {
+      return crop < 0.27 ? ${glsl('#5d7339')}
+        : crop < 0.45 ? ${glsl('#3f5d2b')}
+        : crop < 0.6 ? ${glsl('#7d8a40')}
+        : crop < 0.74 ? ${glsl('#a99a5c')}
+        : crop < 0.88 ? ${glsl('#6f5741')}
+        : ${glsl('#9a9468')};
+    }
+  #endif
+`
 const TERRAIN_COLOR = /* glsl */ `
   #include <color_fragment>
+  vec2 ground = vGround.xz;
+  float groundHeight = vGround.y;
+  float groundDistance = distance(vGround, cameraPosition);
+  // Noise at three scales. Each is turned or shifted against the others, so together they
+  // never repeat in a way the eye can follow from high up.
+  vec4 broadNoise = texture2D(detailMap, ground * 0.00053);
+  vec4 mediumNoise = texture2D(detailMap, vec2(ground.x * 0.8 + ground.y * 0.6, ground.y * 0.8 - ground.x * 0.6) * 0.0037);
+  vec4 smallNoise = texture2D(detailMap, ground * 0.0131 + 0.37);
+  vec2 groundBump = (smallNoise.rg * 2.0 - 1.0) * 0.3;
+  float groundWet = 0.0;
   {
-    vec2 ground = vGround.xz;
-    float fine = texture2D(detailMap, ground * 0.031).b;
-    float medium = texture2D(detailMap, ground * 0.0043).a;
-    float broad = texture2D(detailMap, ground * 0.00071).b;
-    // Mottle the ground at three scales so it never reads as flat paint
-    diffuseColor.rgb *= 0.6 + 0.36 * fine + 0.34 * medium + 0.2 * broad;
-    // Bare rock shows wherever the slope is too steep to hold soil
-    float steep = 1.0 - normalize(vGroundNormal).y;
-    float rock = smoothstep(0.09, 0.22, steep + (medium - 0.5) * 0.1) * smoothstep(1.0, 4.0, vGround.y);
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.18, 0.155) * (0.55 + 0.9 * fine), rock * 0.92);
+    float wild = 1.0 - vCover.a;
+    float steep = vCover.b * ${MAX_SLOPE.toFixed(1)};
+    vec3 color = diffuseColor.rgb;
     #ifdef GROUND_DETAIL
-      float height = vGround.y;
-      // Fine detail only close by, where it can be seen without shimmering
-      float near = 1.0 - smoothstep(500.0, 2500.0, distance(vGround, cameraPosition));
-      float blades = texture2D(detailMap, ground * 0.17).b;
-      float grain = texture2D(detailMap, ground * 0.61).a;
-      // Grass: patches of greener and drier growth, and clumps up close
-      float grass = smoothstep(4.0, 9.0, height) * (1.0 - rock) * (1.0 - smoothstep(600.0, 760.0, height));
-      vec3 growth = mix(vec3(0.84, 0.97, 0.7), vec3(1.1, 1.04, 0.84), smoothstep(0.3, 0.7, broad));
-      diffuseColor.rgb *= mix(vec3(1.0), growth, grass * 0.65);
-      diffuseColor.rgb *= mix(1.0, 0.74 + 0.5 * blades * grain, grass * near * 0.85);
-      // Sand: ripples along the beaches
-      float beach = 1.0 - smoothstep(2.5, 6.0, height);
-      float ripple = sin(ground.x * 0.9 + ground.y * 0.35 + fine * 6.0) * 0.5 + 0.5;
-      diffuseColor.rgb *= mix(1.0, 0.9 + 0.18 * ripple * (0.7 + 0.6 * grain), beach * near);
-      // Rock: layered strata in the cliffs
-      float strata = sin(height * 0.45 + medium * 6.0) * 0.5 + 0.5;
-      diffuseColor.rgb *= mix(1.0, 0.72 + 0.45 * strata * (0.6 + 0.6 * blades), rock);
-      // Snow settles on the gentler slopes of the peaks, and drifts off the steep ones
-      float snow = smoothstep(860.0, 990.0, height + (medium - 0.5) * 90.0) * (1.0 - smoothstep(0.22, 0.42, steep));
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.95, 1.0) * (0.9 + 0.12 * blades), snow * 0.85);
+      // Detail too fine to see from far away is skipped there. The texture lookups inside
+      // the branches take their slopes from here, where every pixel computes them.
+      vec2 groundDx = dFdx(ground);
+      vec2 groundDy = dFdy(ground);
+      float near = 1.0 - smoothstep(400.0, 2200.0, groundDistance);
+      vec4 fineNoise = vec4(0.5);
+      float grain = 0.5;
+      if (near > 0.0) {
+        fineNoise = textureGrad(detailMap, ground * 0.17, groundDx * 0.17, groundDy * 0.17);
+        grain = textureGrad(detailMap, ground * 0.61, groundDx * 0.61, groundDy * 0.61).a;
+      }
     #endif
+
+    // Open ground: patches of greener and drier growth, and darker scrub on the dry ones
+    float patches = smoothstep(0.3, 0.7, mediumNoise.a * 0.6 + broadNoise.b * 0.4);
+    color *= mix(vec3(1.0), mix(vec3(0.8, 0.95, 0.74), vec3(1.14, 1.08, 0.86), patches), 0.4 + 0.45 * wild);
+    color *= 0.76 + 0.48 * (broadNoise.a * 0.3 + mediumNoise.b * 0.35 + smallNoise.b * 0.35);
+    float scrub = smoothstep(0.62, 0.8, smallNoise.a * 0.7 + mediumNoise.a * 0.3) * wild;
+    color *= mix(vec3(1.0), vec3(0.62, 0.74, 0.58), scrub * 0.6);
+
+    #ifdef GROUND_DETAIL
+      // Farmland: blocks of one to three fields, each with its own crop, between hedges
+      if (vCover.g > 0.004 && groundDistance < 17000.0) {
+        vec2 turned = vec2(ground.x * 0.92 + ground.y * 0.39, ground.y * 0.92 - ground.x * 0.39);
+        vec2 fieldSize = vec2(320.0, 230.0);
+        vec2 block = (turned + (broadNoise.ba - 0.5) * 150.0) / fieldSize;
+        // Every other row of blocks sits half a block along, so no lane runs on for ever
+        block.x += mod(floor(block.y), 2.0) * 0.5;
+        vec2 blockId = floor(block);
+        vec2 inBlock = fract(block);
+        float strips = 1.0 + floor(hash21(blockId) * 2.99);
+        float upright = step(0.5, hash21(blockId + 17.0));
+        float across = mix(inBlock.x, inBlock.y, upright) * strips;
+        float stripId = floor(across);
+        float stripWidth = mix(fieldSize.x, fieldSize.y, upright) / strips;
+        float crop = hash21(blockId * 3.1 + stripId * 5.7 + 2.0);
+        vec3 field = cropColor(crop) * (0.84 + 0.3 * hash21(blockId + stripId + 9.0));
+        field *= 0.86 + 0.28 * smallNoise.a;
+        // Rows of the crop or the plough, seen from close by
+        field *= 1.0 + sin(across * stripWidth * 1.4) * 0.09 * near * step(0.27, crop);
+        vec2 toEdge = min(inBlock, 1.0 - inBlock) * fieldSize;
+        float edge = min(min(toEdge.x, toEdge.y), min(fract(across), 1.0 - fract(across)) * stripWidth);
+        float hedge = 1.0 - smoothstep(2.0, 4.5 + groundDistance * 0.0022, edge);
+        field = mix(field, ${glsl('#33452a')}, hedge * 0.85);
+        // Far away the fields blur into the colour of farmland
+        field = mix(field, ${glsl('#757845')}, smoothstep(9000.0, 17000.0, groundDistance));
+        color = mix(color, field, step(hash21(blockId + 5.0) * 0.5 + 0.1, vCover.g));
+      }
+    #endif
+
+    // Beaches: dry sand above a dark band the waves keep wet
+    float shore = groundHeight + (mediumNoise.a - 0.5) * 2.2 + (smallNoise.b - 0.5) * 1.2;
+    float sand = (1.0 - smoothstep(2.3, 4.2, shore)) * smoothstep(-1.5, 0.0, groundHeight) * wild;
+    vec3 sandColor = ${glsl('#d2c49f')} * (0.9 + 0.2 * smallNoise.a);
+    groundWet = (1.0 - smoothstep(0.3, 1.3, groundHeight + (smallNoise.b - 0.5) * 0.5)) * sand;
+    sandColor *= mix(vec3(1.0), vec3(0.6, 0.57, 0.52), groundWet);
+    #ifdef GROUND_DETAIL
+      // Wind ripples, seen only from a few wing spans up
+      float ripple = sin(ground.x * 0.9 + ground.y * 0.35 + smallNoise.b * 6.0) * 0.5 + 0.5;
+      float close = 1.0 - smoothstep(60.0, 260.0, groundDistance);
+      sandColor *= mix(1.0, 0.9 + 0.18 * ripple * (0.7 + 0.6 * grain), close);
+    #endif
+    color = mix(color, sandColor, sand);
+
+    // Woods: a closed canopy of crowns, ragged at the edges, with conifers higher up
+    float woods = vCover.r + ((mediumNoise.a - 0.5) * 0.55 + (broadNoise.a - 0.5) * 0.25) * smoothstep(0.0, 0.12, vCover.r);
+    vec3 leaf = mix(${glsl('#3a5530')}, ${glsl('#2b4732')}, smoothstep(40.0, 200.0, groundHeight));
+    leaf *= mix(vec3(0.8, 0.92, 0.82), vec3(1.25, 1.12, 0.8), broadNoise.b * 0.6 + mediumNoise.b * 0.4);
+    #ifdef GROUND_DETAIL
+      // Crowns about 13 m across. The texture is turned a quarter, and its bumps with it.
+      // Mixed with the coarser noise, the crowns never line up into a repeating pattern.
+      vec4 crowns = vec4(0.5, 0.5, smallNoise.b, 0.5);
+      if (vCover.r > 0.004 && groundDistance < 9000.0) {
+        crowns = textureGrad(detailMap, vec2(-ground.y, ground.x) * 0.0193, vec2(-groundDx.y, groundDx.x) * 0.0193, vec2(-groundDy.y, groundDy.x) * 0.0193);
+      }
+      float crown = smoothstep(0.2, 0.8, crowns.b * 0.62 + smallNoise.b * 0.38);
+      float canopy = smoothstep(0.36, 0.56, woods + (crown - 0.5) * 0.16) * (1.0 - sand);
+      leaf *= mix(0.45, 1.45, crown) * (0.86 + 0.28 * fineNoise.b * near);
+      vec2 crownBump = vec2(crowns.g, -crowns.r) * 2.0 - vec2(1.0, -1.0);
+      groundBump = mix(groundBump, crownBump * 0.75 + groundBump, canopy);
+    #else
+      float canopy = smoothstep(0.36, 0.56, woods + (smallNoise.b - 0.5) * 0.16) * (1.0 - sand);
+      leaf *= 0.8 + 0.4 * smallNoise.b;
+    #endif
+    color = mix(color, leaf, canopy);
+
+    // Bare rock shows wherever the slope is too steep to hold soil
+    float crag = steep + (mediumNoise.b - 0.5) * 0.22 + (smallNoise.a - 0.5) * 0.14;
+    float rock = smoothstep(0.3, 0.78, crag) * smoothstep(1.0, 4.0, groundHeight);
+    vec3 stone = mix(${glsl('#7d7467')}, ${glsl('#62646a')}, mediumNoise.a) * (0.74 + 0.5 * smallNoise.b);
+    #ifdef GROUND_DETAIL
+      // Layered strata, bent by the noise so they never read as contour lines
+      float strata = sin(groundHeight * 0.33 + mediumNoise.a * 9.0 + smallNoise.b * 5.0) * 0.5 + 0.5;
+      stone *= 0.84 + 0.24 * strata * (0.6 + 0.6 * fineNoise.b);
+    #endif
+    color = mix(color, stone, rock * 0.94);
+
+    // Snow settles on the gentler slopes of the peaks, and drifts off the steep ones
+    float snowLine = groundHeight + (mediumNoise.a - 0.5) * 150.0 + (broadNoise.a - 0.5) * 110.0;
+    float snow = smoothstep(850.0, 980.0, snowLine) * (1.0 - smoothstep(0.55, 1.0, crag));
+    color = mix(color, vec3(0.9, 0.94, 1.0) * (0.88 + 0.14 * smallNoise.b), snow * 0.92);
+
+    #ifdef GROUND_DETAIL
+      // Grass seen from close by: clumps and blades
+      float grass = (1.0 - sand) * (1.0 - rock) * (1.0 - snow) * (1.0 - canopy);
+      color *= mix(1.0, 0.76 + 0.48 * fineNoise.b * grain, grass * near * 0.85);
+      groundBump += (fineNoise.rg * 2.0 - 1.0) * 0.18 * near;
+    #endif
+    diffuseColor.rgb = color;
   }
 `
 const TERRAIN_BUMPS = /* glsl */ `
   #include <normal_fragment_maps>
-  {
-    vec2 bump = texture2D(detailMap, vGround.xz * 0.011).rg * 2.0 - 1.0;
-    bump += (texture2D(detailMap, vGround.xz * 0.083).rg * 2.0 - 1.0) * 0.6;
-    normal = normalize(normal + mat3(viewMatrix) * vec3(bump.x, 0.0, bump.y) * 0.3);
-  }
+  normal = normalize(normal + mat3(viewMatrix) * vec3(groundBump.x, 0.0, groundBump.y));
+`
+const TERRAIN_ROUGHNESS = /* glsl */ `
+  #include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, 0.3, groundWet);
 `
 
-/** Standard lit material with per-pixel ground detail, rock on steep slopes, and bumps. */
+/**
+ * Standard lit material that paints the land per pixel: meadow, fields, beaches, forest
+ * canopy, rock on steep slopes, and snow, from the land cover stored at each grid corner.
+ */
 function terrainMaterial() {
   const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 })
   material.onBeforeCompile = shader => {
     shader.uniforms.detailMap = { value: detailTexture }
-    const varyings = 'varying vec3 vGround;\nvarying vec3 vGroundNormal;'
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${varyings}`)
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec4 cover;\nvarying vec3 vGround;\nvarying vec4 vCover;'
+      )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\nvGround = position;\nvGroundNormal = normal;'
+        '#include <begin_vertex>\nvGround = position;\nvCover = cover;'
       )
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform sampler2D detailMap;\n${varyings}`)
+      .replace('#include <common>', `#include <common>\n${TERRAIN_PARS}`)
       .replace('#include <color_fragment>', TERRAIN_COLOR)
+      .replace('#include <roughnessmap_fragment>', TERRAIN_ROUGHNESS)
       .replace('#include <normal_fragment_maps>', TERRAIN_BUMPS)
   }
   return material
@@ -327,13 +586,27 @@ export function Terrain() {
   const material = useMemo(terrainMaterial, [])
   const regions = useMemo(
     () =>
-      buildTerrain().map(region => {
-        const mesh = new Mesh(region, material)
-        mesh.receiveShadow = true
-        return mesh
+      buildTerrain().map(({ near, far }) => {
+        const meshes = { near: new Mesh(near, material), far: new Mesh(far, material) }
+        meshes.near.receiveShadow = true
+        return meshes
       }),
     [material]
   )
+  // Each region is drawn at full detail close by and at half detail beyond
+  useFrame(({ camera }) => {
+    const reach = WORLD_SIZE / TERRAIN_REGIONS / 2
+    for (const { near, far } of regions) {
+      const centre = near.geometry.boundingSphere?.center
+      if (!centre) continue
+      const distance = Math.hypot(
+        Math.max(Math.abs(camera.position.x - centre.x) - reach, 0),
+        Math.max(Math.abs(camera.position.z - centre.z) - reach, 0)
+      )
+      near.visible = distance < TERRAIN_DETAIL_RANGE
+      far.visible = !near.visible
+    }
+  })
   const detailed = useGame(state => state.graphics.ground)
   useEffect(() => {
     material.defines = detailed ? { GROUND_DETAIL: '' } : {}
@@ -345,7 +618,12 @@ export function Terrain() {
     material.color.setScalar(wet ? 0.72 : 1)
     material.roughness = wet ? 0.7 : 0.96
   }, [material, wet])
-  return regions.map(region => <primitive key={region.uuid} object={region} />)
+  return regions.map(({ near, far }) => (
+    <Fragment key={near.uuid}>
+      <primitive object={near} />
+      <primitive object={far} />
+    </Fragment>
+  ))
 }
 
 const SEA_VERTEX = /* glsl */ `
@@ -368,6 +646,7 @@ const SEA_FRAGMENT = /* glsl */ `
   uniform vec3 zenithColor;
   uniform float fogDensity;
   uniform float lightLevel;
+  uniform float night;
   uniform float worldSize;
   uniform float grid;
   uniform float maxDepth;
@@ -383,39 +662,53 @@ const SEA_FRAGMENT = /* glsl */ `
     vec2 p = vWorld.xz;
 
     // Three layers of ripples drifting in different directions
-    vec2 ripple = (texture2D(detailMap, p * 0.0021 + time * vec2(0.004, 0.0025)).rg * 2.0 - 1.0) * 0.55;
-    ripple += (texture2D(detailMap, p * 0.011 - time * vec2(0.012, 0.007)).rg * 2.0 - 1.0) * 0.45;
-    ripple += (texture2D(detailMap, p * 0.06 + time * vec2(-0.03, 0.045)).rg * 2.0 - 1.0) * 0.3;
+    vec4 swell = texture2D(detailMap, p * 0.0021 + time * vec2(0.004, 0.0025));
+    vec4 chop = texture2D(detailMap, p * 0.011 - time * vec2(0.012, 0.007));
+    vec4 fine = texture2D(detailMap, p * 0.06 + time * vec2(-0.03, 0.045));
+    vec2 ripple = (swell.rg * 2.0 - 1.0) * 0.55 + (chop.rg * 2.0 - 1.0) * 0.45 + (fine.rg * 2.0 - 1.0) * 0.3;
     vec3 normal = normalize(vec3(ripple.x * 0.2, 1.0, ripple.y * 0.2));
+    // Slow patches kilometres across, where the water runs rougher or a different blue
+    vec4 patches = texture2D(detailMap, p * 0.00013 + time * 0.0002);
 
     // One depth texel per terrain grid corner
     vec2 depthUv = (p / worldSize + 0.5) * (grid / (grid + 1.0)) + 0.5 / (grid + 1.0);
     float stored = texture2D(depthMap, clamp(depthUv, 0.0, 1.0)).r;
     float depth = stored * stored * maxDepth;
 
-    vec3 body = mix(vec3(0.06, 0.3, 0.3), vec3(0.01, 0.065, 0.14), 1.0 - exp(-depth / 6.0)) * lightLevel;
-    float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+    // Pale turquoise over the sand, then teal, then deep blue that varies from patch to patch
+    vec3 deep = mix(vec3(0.007, 0.05, 0.135), vec3(0.012, 0.09, 0.165), patches.a) * (0.82 + 0.36 * patches.b);
+    vec3 body = mix(vec3(0.08, 0.38, 0.34), vec3(0.02, 0.21, 0.29), 1.0 - exp(-depth / 3.0));
+    body = mix(body, deep, 1.0 - exp(-depth / 13.0)) * lightLevel;
+    float fresnel = 0.02 + 0.98 * pow(clamp(1.0 - dot(normal, view), 0.0, 1.0), 5.0);
     vec3 reflected = reflect(-view, normal);
     reflected.y = abs(reflected.y);
     vec3 color = mix(body, skyColor(reflected), fresnel);
-    color += sunColor * pow(max(dot(reflected, sunDirection), 0.0), 420.0) * 2.2;
+    // Sun glitter: separate glints off the ripples, in a path toward the sun or the moon
+    float glint = max(dot(reflected, sunDirection), 0.0);
+    float facet = smoothstep(0.3, 0.75, fine.b);
+    color += sunColor * (pow(glint, 520.0) * (0.6 + 2.6 * facet) + pow(glint, 40.0) * 0.1 * facet) * mix(1.0, 0.4, night);
+
+    // Whitecaps fleck the rougher patches of open water, close enough to tell apart
+    float caps = smoothstep(0.7, 0.8, chop.b * 0.5 + swell.a * 0.3 + fine.a * 0.2) * smoothstep(0.5, 0.78, patches.b);
+    caps *= smoothstep(3.0, 12.0, depth) * (1.0 - smoothstep(1200.0, 4000.0, distance));
+    color = mix(color, vec3(0.86, 0.9, 0.92) * lightLevel, caps * 0.2);
 
     // Surf: a band of foam that surges in and out along the shore
     float surge = sin(time * 0.9 + depth * 2.5 + ripple.x * 3.0) * 0.5 + 0.5;
-    float lace = texture2D(detailMap, p * 0.045 + time * 0.01).a;
+    float lace = chop.a * 0.55 + fine.a * 0.45;
     float shore = 1.0 - smoothstep(0.0, 2.2, depth);
     float foam = smoothstep(0.55, 0.9, shore * (0.6 + 0.4 * surge) + lace * 0.45 - 0.2);
     color = mix(color, vec3(0.9, 0.93, 0.94) * lightLevel, foam * 0.9);
 
     // Shallow water is clear enough to show the sand below
-    float alpha = max(max(mix(0.25, 1.0, smoothstep(0.0, 5.0, depth)), foam), fresnel);
+    float alpha = max(max(mix(0.25, 1.0, smoothstep(0.0, 6.5, depth)), foam), fresnel);
     gl_FragColor = vec4(applyHaze(color, distance), alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `
 
-/** Sea with moving ripples, sky reflection, sun glitter, clear shallows, and surf. */
+/** Sea with moving ripples, sky reflection, sun glitter, whitecaps, clear shallows, and surf. */
 export function Sea() {
   const material = useMemo(
     () =>
@@ -430,6 +723,7 @@ export function Sea() {
           zenithColor: { value: zenith },
           fogDensity: fogUniform,
           lightLevel,
+          night: nightUniform,
           worldSize: { value: WORLD_SIZE },
           grid: { value: GRID },
           maxDepth: { value: MAX_DEPTH }
@@ -473,50 +767,109 @@ function tinted(geometry: BufferGeometry, color: Color, shadeFrom = 1) {
 const BARK = new Color('#4a3a2a')
 const LEAF = new Color('#ffffff')
 
-/** Conifer one unit tall: a trunk and two tiers of branches. */
+/** Conifer one unit tall: a trunk and four drooping tiers of branches, each darker beneath. */
 function pineGeometry() {
+  const tiers = [
+    { radius: 0.27, base: 0.16, tall: 0.34 },
+    { radius: 0.22, base: 0.34, tall: 0.32 },
+    { radius: 0.165, base: 0.52, tall: 0.3 },
+    { radius: 0.105, base: 0.7, tall: 0.3 }
+  ]
   return mergeGeometries([
-    tinted(new CylinderGeometry(0.035, 0.05, 0.3, 4, 1, true).translate(0, 0.15, 0), BARK),
-    tinted(new ConeGeometry(0.24, 0.5, 6, 1, true).translate(0, 0.42, 0), LEAF, 0.55),
-    tinted(new ConeGeometry(0.17, 0.48, 6, 1, true).translate(0, 0.76, 0), LEAF, 0.7)
+    tinted(new CylinderGeometry(0.03, 0.045, 0.3, 5, 1, true).translate(0, 0.15, 0), BARK),
+    ...tiers.map(({ radius, base, tall }, tier) =>
+      tinted(
+        new ConeGeometry(radius, tall, 7, 1, true)
+          .rotateY(tier * 0.45)
+          .translate(0, base + tall / 2, 0),
+        LEAF,
+        0.42 + tier * 0.06
+      )
+    )
   ])
 }
 
-/** Broadleaf tree one unit tall: a trunk and a lumpy round crown. */
-function broadleafGeometry() {
-  // The plainest round shape: with outward normals it still shades as one smooth crown
-  const crown = new IcosahedronGeometry(0.36, 0)
-  const position = crown.getAttribute('position')
-  const random = seededRandom(5)
+/** Distant conifer: one shaded cone that keeps the outline of the full tree. */
+function farPineGeometry() {
+  return tinted(new ConeGeometry(0.25, 0.86, 5, 1, true).translate(0, 0.57, 0), LEAF, 0.5)
+}
+
+/** A lumpy ball of leaves around `centre`, shaded as part of one crown centred on `heart`. */
+function leafLump(radius: number, centre: Vector3, heart: Vector3, random: () => number) {
+  const lump = new IcosahedronGeometry(radius, 0)
+  const position = lump.getAttribute('position')
   // Icosahedron faces do not share vertices, so jitter by position to keep the surface closed
   const jitter = new Map<string, number>()
   for (let i = 0; i < position.count; i++) {
     const key = `${position.getX(i).toFixed(3)},${position.getY(i).toFixed(3)},${position.getZ(i).toFixed(3)}`
     let scale = jitter.get(key)
     if (scale === undefined) {
-      scale = 0.8 + random() * 0.4
+      scale = 0.78 + random() * 0.44
       jitter.set(key, scale)
     }
-    position.setXYZ(i, position.getX(i) * scale, position.getY(i) * scale, position.getZ(i) * scale)
+    // Crowns are a little flatter than they are wide
+    position.setXYZ(
+      i,
+      position.getX(i) * scale + centre.x,
+      position.getY(i) * scale * 0.86 + centre.y,
+      position.getZ(i) * scale + centre.z
+    )
   }
-  // Normals that point straight out from the centre shade the crown as one rounded mass
-  const normal = crown.getAttribute('normal')
+  // Normals that point out from the heart of the crown shade the lumps as one rounded mass
+  const normal = lump.getAttribute('normal')
   const outward = new Vector3()
   for (let i = 0; i < position.count; i++) {
-    outward.fromBufferAttribute(position, i).normalize()
+    outward.fromBufferAttribute(position, i).sub(heart).normalize()
     normal.setXYZ(i, outward.x, outward.y, outward.z)
   }
+  return lump
+}
+
+/** Broadleaf tree one unit tall: a trunk and a full crown of three lumps, darker beneath. */
+function broadleafGeometry() {
+  const random = seededRandom(5)
+  const heart = new Vector3(0, 0.56, 0)
+  const crown = mergeGeometries([
+    leafLump(0.3, new Vector3(0, 0.68, 0), heart, random),
+    leafLump(0.22, new Vector3(0.17, 0.56, 0.06), heart, random),
+    leafLump(0.21, new Vector3(-0.13, 0.54, -0.14), heart, random)
+  ])
   return mergeGeometries([
-    tinted(new CylinderGeometry(0.04, 0.06, 0.4, 4, 1, true).translate(0, 0.2, 0), BARK),
-    tinted(crown.translate(0, 0.64, 0), LEAF, 0.5)
+    tinted(new CylinderGeometry(0.035, 0.055, 0.42, 5, 1, true).translate(0, 0.21, 0), BARK),
+    tinted(crown, LEAF, 0.4)
   ])
 }
 
-/** Builds the forests as one group of trees per region and kind, so distant regions can be skipped. */
-function buildTrees() {
+/** Distant broadleaf tree: one faceted crown that keeps the outline of the full tree. */
+function farBroadleafGeometry() {
+  const crown = new OctahedronGeometry(0.36, 0).scale(1, 0.86, 1).translate(0, 0.64, 0)
+  const position = crown.getAttribute('position')
+  const normal = crown.getAttribute('normal')
+  const outward = new Vector3()
+  for (let i = 0; i < position.count; i++) {
+    outward
+      .fromBufferAttribute(position, i)
+      .setY(position.getY(i) - 0.56)
+      .normalize()
+    normal.setXYZ(i, outward.x, outward.y, outward.z)
+  }
+  return tinted(crown, LEAF, 0.45)
+}
+
+/** One forest region's trees of a kind: the full shape for close by and a plain one beyond. */
+type Forest = { near: InstancedMesh; far: InstancedMesh }
+
+/**
+ * Builds the forests as groups of trees per region and kind, so distant regions can be
+ * skipped. Each group has two meshes over the same placements: detailed and plain.
+ */
+function buildTrees(): Forest[] {
   const random = seededRandom(8)
   const material = new MeshLambertMaterial({ vertexColors: true })
-  const shapes = { pine: pineGeometry(), broadleaf: broadleafGeometry() }
+  const shapes = {
+    pine: { near: pineGeometry(), far: farPineGeometry() },
+    broadleaf: { near: broadleafGeometry(), far: farBroadleafGeometry() }
+  }
   const groups = new Map<string, typeof TREES>()
   for (const tree of TREES) {
     const regionX = Math.floor(((tree.x + WORLD_SIZE / 2) / WORLD_SIZE) * FOREST_REGIONS)
@@ -534,25 +887,41 @@ function buildTrees() {
   const color = new Color()
   return [...groups.values()].map(trees => {
     const broadleaf = trees[0].broadleaf
-    const mesh = new InstancedMesh(
-      broadleaf ? shapes.broadleaf : shapes.pine,
-      material,
-      trees.length
-    )
+    const shape = broadleaf ? shapes.broadleaf : shapes.pine
+    const near = new InstancedMesh(shape.near, material, trees.length)
     trees.forEach((tree, i) => {
       turn.setFromAxisAngle(up, random() * Math.PI * 2)
       position.set(tree.x, tree.y, tree.z)
-      mesh.setMatrixAt(
+      near.setMatrixAt(
         i,
         matrix.compose(position, turn, scale.set(tree.wide, tree.tall, tree.wide))
       )
-      if (broadleaf)
-        color.setHSL(0.24 + random() * 0.07, 0.38 + random() * 0.12, 0.2 + random() * 0.08)
-      else color.setHSL(0.3 + random() * 0.06, 0.34 + random() * 0.1, 0.13 + random() * 0.07)
-      mesh.setColorAt(i, color)
+      // Species differ: olive and yellow-green broadleaves, blue-green and near-black conifers
+      const species = random()
+      if (broadleaf) {
+        color.setHSL(
+          0.21 + species * 0.1 + random() * 0.02,
+          0.34 + random() * 0.16,
+          0.3 + species * 0.05 + random() * 0.08,
+          SRGBColorSpace
+        )
+      } else {
+        color.setHSL(
+          0.3 + species * 0.1 + random() * 0.02,
+          0.28 + random() * 0.16,
+          0.21 + random() * 0.09,
+          SRGBColorSpace
+        )
+      }
+      near.setColorAt(i, color)
     })
-    mesh.computeBoundingSphere()
-    return mesh
+    near.computeBoundingSphere()
+    // The plain mesh draws the same trees from the same placements and tints
+    const far = new InstancedMesh(shape.far, material, trees.length)
+    far.instanceMatrix = near.instanceMatrix
+    far.instanceColor = near.instanceColor
+    far.boundingSphere = near.boundingSphere
+    return { near, far }
   })
 }
 
@@ -567,7 +936,9 @@ const SHRUB_RANGE = 4000
 function buildUndergrowth() {
   const random = seededRandom(13)
   const material = new MeshLambertMaterial({ vertexColors: true })
-  const shape = broadleafGeometry()
+  // One lump of leaves, sitting on the ground
+  const centre = new Vector3(0, 0.5, 0)
+  const shape = tinted(leafLump(0.5, centre, centre, seededRandom(6)), LEAF, 0.45)
   const groups = new Map<string, { x: number; y: number; z: number; size: number }[]>()
   for (const tree of TREES) {
     for (let n = 0; n < 2; n++) {
@@ -597,7 +968,12 @@ function buildUndergrowth() {
       position.set(shrub.x, shrub.y, shrub.z)
       const wide = shrub.size * (1.1 + random() * 0.5)
       mesh.setMatrixAt(i, matrix.compose(position, turn, scale.set(wide, shrub.size, wide)))
-      color.setHSL(0.22 + random() * 0.09, 0.36 + random() * 0.14, 0.17 + random() * 0.09)
+      color.setHSL(
+        0.21 + random() * 0.1,
+        0.32 + random() * 0.16,
+        0.27 + random() * 0.09,
+        SRGBColorSpace
+      )
       mesh.setColorAt(i, color)
     })
     mesh.computeBoundingSphere()
@@ -632,22 +1008,28 @@ export function Trees() {
   const fewer = useGame(state => state.graphics.trees === 'fewer')
   // Fewer trees draws every third one
   useEffect(() => {
-    for (const trees of forests) {
-      trees.userData.total ??= trees.count
-      trees.count = fewer ? Math.ceil(trees.userData.total / 3) : trees.userData.total
+    for (const { near, far } of forests) {
+      near.userData.total ??= near.count
+      near.count = fewer ? Math.ceil(near.userData.total / 3) : near.userData.total
+      far.count = near.count
     }
   }, [forests, fewer])
   useFrame(({ camera }) => {
-    for (const trees of forests) {
-      const region = trees.boundingSphere
+    for (const { near, far } of forests) {
+      const region = near.boundingSphere
       if (!region) continue
-      trees.visible = region.center.distanceTo(camera.position) < region.radius + FOREST_RANGE
+      const distance = region.center.distanceTo(camera.position) - region.radius
+      near.visible = distance < FOREST_DETAIL_RANGE
+      far.visible = !near.visible && distance < FOREST_RANGE
     }
   })
   return (
     <>
-      {forests.map(trees => (
-        <primitive key={trees.uuid} object={trees} />
+      {forests.map(({ near, far }) => (
+        <Fragment key={near.uuid}>
+          <primitive object={near} />
+          <primitive object={far} />
+        </Fragment>
       ))}
       {dense && <Undergrowth />}
     </>

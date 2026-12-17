@@ -7,6 +7,7 @@ import { fromStrip, heightAt } from '../world/island'
 import { seededRandom } from '../world/noise'
 import { CITY_PLANS, HOUSES, ROADS } from '../world/scenery'
 import { BLACK_HAWK_LIGHTS } from './Aircraft'
+import { wingForm } from './airliner'
 import { nightUniform } from './atmosphere'
 import { type Light, lightMaterial, pointsGeometry, type Rgb } from './lightPoints'
 
@@ -73,7 +74,13 @@ type LightLayout = { left: Vector3; right: Vector3; tail: Vector3; top: Vector3 
 function playerLayout(spec: AircraftSpec): LightLayout {
   // A helicopter's wingtips are its rotor tips, so its lights sit on the airframe instead
   if (spec.shape.type === 'helicopter') return BLACK_HAWK_LIGHTS
-  const [left, right] = spec.wingtips
+  const { shape } = spec
+  // An airliner's wing bends up in flight, which lifts its tips above the flight model's
+  const lift =
+    shape.type === 'airliner' && shape.variant !== 'concorde'
+      ? wingForm(shape).height(shape.wing.halfSpan)
+      : 0
+  const [left, right] = spec.wingtips.map(tip => tip.clone().setY(tip.y + lift))
   const tailZ = Math.max(...spec.hullPoints.map(point => point.position.z))
   const topY = Math.max(...spec.hullPoints.map(point => point.position.y))
   return {
@@ -99,7 +106,11 @@ export function AircraftLights() {
     () =>
       game.traffic.flying.map(craft => {
         const { shape } = craft
-        const tipY = shape.wing.y + shape.wing.halfSpan * Math.sin(shape.wing.dihedral)
+        // The wingtips ride higher than the dihedral alone puts them, as the wing bends
+        const tipY =
+          shape.wing.y +
+          shape.wing.halfSpan * Math.sin(shape.wing.dihedral) +
+          wingForm(shape).height(shape.wing.halfSpan)
         const tipZ = shape.wing.tipZ + shape.wing.tipChord * 0.5
         return {
           craft,

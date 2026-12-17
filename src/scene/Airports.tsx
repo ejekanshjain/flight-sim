@@ -1,15 +1,17 @@
 import { useFrame } from '@react-three/fiber'
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
+  Color,
   ConeGeometry,
   DataTexture,
   DoubleSide,
   type Group,
   LinearFilter,
   LinearMipmapLinearFilter,
+  MeshStandardMaterial,
   type Quaternion,
   SRGBColorSpace,
   Vector3
@@ -19,25 +21,42 @@ import type { AirlinerShape } from '../sim/aircraft'
 import {
   AIRPORTS,
   type Airport,
-  type Building,
   FUEL_STANDS,
   type FuelStand,
   fromStrip,
   heightAt,
   outside,
   type Stand,
-  type Strip
+  type Strip,
+  toStrip
 } from '../world/island'
+import {
+  airportBuildings,
+  BAY,
+  buildingMaterials,
+  carPark,
+  FORECOURT,
+  ROW
+} from './airportBuildings'
 import { depthBias } from './logDepth'
+import { detailTexture } from './textures'
 
 const QUARTER_TURN = Math.PI / 2
 type Patch = Strip & { y: number }
 
-/** One flat mesh made of many rectangles lying on the ground. */
+/**
+ * One flat mesh made of many rectangles lying on the ground. Every corner also carries its
+ * place on its own rectangle for the pavement shader: metres across and along from the
+ * centre, then half the width and half the length.
+ */
 function patchGeometry(patches: Patch[]) {
   const positions = new Float32Array(patches.length * 12)
+  const strips = new Float32Array(patches.length * 16)
   const index: number[] = []
   patches.forEach((patch, i) => {
+    const w = patch.width / 2
+    const l = patch.length / 2
+    strips.set([-w, -l, w, l, w, -l, w, l, w, l, w, l, -w, l, w, l], i * 16)
     const corners = [
       fromStrip(patch, -patch.length / 2, -patch.width / 2),
       fromStrip(patch, -patch.length / 2, patch.width / 2),
@@ -51,9 +70,111 @@ function patchGeometry(patches: Patch[]) {
   })
   const geometry = new BufferGeometry()
   geometry.setAttribute('position', new BufferAttribute(positions, 3))
+  geometry.setAttribute('strip', new BufferAttribute(strips, 4))
   geometry.setIndex(index)
   geometry.computeVertexNormals()
   return geometry
+}
+
+/** A colour as a GLSL vector in the linear space the shaders work in. */
+function glsl(hex: string) {
+  const { r, g, b } = new Color(hex)
+  return `vec3(${r.toFixed(4)}, ${g.toFixed(4)}, ${b.toFixed(4)})`
+}
+
+type Pavement = 'runway' | 'taxiway' | 'apron' | 'shoulder'
+
+const PAVEMENT_PARS = /* glsl */ `
+  uniform sampler2D detailMap;
+  varying vec4 vStrip;
+  varying vec2 vPaved;
+  float paveHash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+  }
+`
+const PAVEMENT_COLOR = /* glsl */ `
+  #include <color_fragment>
+  {
+    float span = length(vViewPosition);
+    // Seen edge-on at the horizon, a pixel's place on the strip can come out wildly large
+    vec4 strip = clamp(vStrip, -30000.0, 30000.0);
+    vec4 wide = texture2D(detailMap, vPaved * 0.0057);
+    vec4 fine = texture2D(detailMap, vPaved * 0.067);
+    // Loose grit shows only from close by, so the lookup is skipped beyond that
+    float grit = 0.5;
+    if (span < 160.0) grit = textureGrad(detailMap, vPaved * 0.9, dFdx(vPaved) * 0.9, dFdy(vPaved) * 0.9).a;
+    // Lines thinner than a pixel fade out instead of shimmering
+    float sharp = 1.0 - smoothstep(250.0, 1100.0, span);
+    #if defined(PAVED_RUNWAY)
+      vec3 tone = mix(${glsl('#3a3c3f')}, ${glsl('#56585b')}, wide.a * 0.55 + fine.b * 0.45);
+      // Paving lanes laid at different times, with a seam between each pair
+      float lane = (strip.x + strip.z) / 7.5;
+      tone *= 0.93 + 0.14 * paveHash(vec2(floor(lane), 3.0));
+      float seam = (0.5 - abs(fract(lane) - 0.5)) * 7.5;
+      tone *= 1.0 - 0.22 * (1.0 - smoothstep(0.04, 0.14 + span * 0.0015, seam)) * sharp;
+      // Wheels polish the middle of the runway darker
+      float track = strip.x / (strip.z * 0.45);
+      tone *= 1.0 - 0.12 * exp(-track * track);
+      // Rubber left by landing tyres streaks the touchdown zone at each end
+      float fromEnd = strip.w - abs(strip.y);
+      float reach = min(strip.w * 0.75, 1000.0);
+      float zone = smoothstep(0.1 * reach, 0.3 * reach, fromEnd) * (1.0 - smoothstep(0.55 * reach, reach, fromEnd));
+      float mains = (abs(strip.x) - strip.z * 0.17) / (strip.z * 0.13);
+      float nose = strip.x / (strip.z * 0.1);
+      float gear = exp(-mains * mains) + 0.55 * exp(-nose * nose);
+      float streak = texture2D(detailMap, vec2(strip.x * 0.31, strip.y * 0.0035 + 0.3)).b;
+      float rubber = zone * min(gear, 1.0) * smoothstep(0.2, 0.7, streak);
+      tone = mix(tone, ${glsl('#1b1c1e')}, rubber * 0.85);
+    #elif defined(PAVED_APRON)
+      vec3 tone = mix(${glsl('#7b7a75')}, ${glsl('#93918a')}, wide.a * 0.5 + fine.b * 0.5);
+      // Concrete slabs, each a little different, with a dark joint between them
+      vec2 slab = strip.xy / 7.5;
+      tone *= 0.92 + 0.16 * paveHash(floor(slab));
+      vec2 toJoint = (0.5 - abs(fract(slab) - 0.5)) * 7.5;
+      float joint = 1.0 - smoothstep(0.03, 0.1 + span * 0.0015, min(toJoint.x, toJoint.y));
+      tone *= 1.0 - 0.34 * joint * sharp;
+      // Oil and tyre stains
+      tone *= 1.0 - 0.17 * smoothstep(0.55, 0.9, fine.a * 0.6 + wide.b * 0.4);
+    #elif defined(PAVED_SHOULDER)
+      vec3 tone = mix(${glsl('#5c5d5f')}, ${glsl('#747577')}, wide.b * 0.5 + fine.a * 0.5);
+    #else
+      vec3 tone = mix(${glsl('#46484b')}, ${glsl('#5e6063')}, wide.a * 0.55 + fine.b * 0.45);
+      tone *= 1.0 - 0.14 * smoothstep(0.55, 0.85, fine.a);
+    #endif
+    tone *= 0.9 + 0.2 * grit * (1.0 - smoothstep(20.0, 160.0, span));
+    diffuseColor.rgb *= tone;
+  }
+`
+
+/**
+ * Lit pavement drawn per pixel from each rectangle's own coordinates: asphalt with paving
+ * seams and tyre rubber for runways, plain asphalt for taxiways and shoulders, and jointed
+ * concrete slabs for aprons. `share` is its layer for `depthBias`.
+ */
+function pavementMaterial(kind: Pavement, share: number) {
+  const bias = depthBias(share)
+  const material = new MeshStandardMaterial({ roughness: 0.95 })
+  material.defines = { [`PAVED_${kind.toUpperCase()}`]: '' }
+  material.onBeforeCompile = shader => {
+    bias.onBeforeCompile(shader)
+    shader.uniforms.detailMap = { value: detailTexture }
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec4 strip;\nvarying vec4 vStrip;\nvarying vec2 vPaved;'
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvStrip = strip;\nvPaved = position.xz;'
+      )
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${PAVEMENT_PARS}`)
+      .replace('#include <color_fragment>', PAVEMENT_COLOR)
+  }
+  material.customProgramCacheKey = () => `pavement-${kind}-${bias.customProgramCacheKey()}`
+  return material
 }
 
 /** A long painted line running the full length of a strip, by its distance from the centre. */
@@ -102,7 +223,7 @@ function lineOverlays(patches: Patch[], lines: (width: number) => Line[]) {
 }
 
 const LINE_TEXTURE_SIZE = 512
-const WHITE_PAINT = '#e2dfd5'
+const WHITE_PAINT = '#d9d6cb'
 const YELLOW_PAINT = '#e3b321'
 
 /** Rectangle placed by distances along and across another strip. */
@@ -121,7 +242,10 @@ function mark(
 const runwayEdges = (width: number): Line[] =>
   [-1, 1].map(side => ({ offset: side * (width / 2 - 1.5), width: 0.9, color: WHITE_PAINT }))
 
-/** White paint on a runway: centreline dashes, threshold bars, and aiming points. */
+/**
+ * White paint on a runway: centreline dashes, threshold bars, aiming points, and the pairs
+ * of touchdown zone bars beyond them on the longer runways.
+ */
 function runwayPaint(runway: Strip, y: number) {
   const paint: Patch[] = []
   const half = runway.length / 2
@@ -138,6 +262,55 @@ function runwayPaint(runway: Strip, y: number) {
     if (runway.length > 1400) {
       for (const side of [-1, 1])
         paint.push(mark(runway, y, end * (half - 320), side * 6.5, 45, 4.5))
+      // Touchdown zone: bars in threes, twos, then ones, counted as metres from the end
+      const zone =
+        runway.length > 2400
+          ? [
+              [170, 3],
+              [470, 2],
+              [620, 2],
+              [770, 1],
+              [920, 1]
+            ]
+          : [
+              [170, 2],
+              [470, 1]
+            ]
+      for (const [from, bars] of zone) {
+        for (const side of [-1, 1]) {
+          for (let bar = 0; bar < bars; bar++) {
+            paint.push(mark(runway, y, end * (half - from - 11), side * (5.2 + bar * 3.3), 22, 1.8))
+          }
+        }
+      }
+    }
+  }
+  return paint
+}
+
+/** Metres from a runway's centreline to the hold line on the taxiways that join it. */
+const holdDistance = (runway: Strip) => runway.width / 2 + (runway.width > 45 ? 45 : 30)
+
+/**
+ * Yellow hold lines across every taxiway that joins the main runway: two solid lines on the
+ * taxiway side and two dashed lines on the runway side.
+ */
+function holdPaint(airport: Airport, y: number) {
+  const paint: Patch[] = []
+  const runway = airport.runways[0]
+  // The first taxiway runs beside the runway; the rest link the two
+  for (const link of airport.taxiways.slice(1)) {
+    const reach = link.length / 2
+    const start = fromStrip(link, -reach, 0)
+    // Which end of the link lies on the runway
+    const toward = Math.abs(toStrip(runway, start.x, start.z).across) < reach ? -1 : 1
+    const centreline = toward * (reach - link.width / 2)
+    const line = (offset: number) => centreline - toward * (holdDistance(runway) + offset)
+    for (const offset of [2.7, 1.8]) paint.push(mark(link, y, line(offset), 0, 0.45, link.width))
+    for (const offset of [0.9, 0]) {
+      for (let across = -link.width / 2 + 0.45; across < link.width / 2; across += 1.8) {
+        paint.push(mark(link, y, line(offset), across, 0.45, 0.9))
+      }
     }
   }
   return paint
@@ -146,16 +319,82 @@ function runwayPaint(runway: Strip, y: number) {
 /** Yellow centreline along a taxiway, painted into its surface. */
 const taxiCentreline = (): Line[] => [{ offset: 0, width: 0.5, color: YELLOW_PAINT }]
 
+/** A stand as a strip along the way an aircraft parks on it. */
+const standLane = (stand: Stand): Strip => ({
+  ...stand,
+  heading: (stand.heading * 180) / Math.PI,
+  length: 1,
+  width: 1
+})
+
 /** Yellow taxi lines from the taxiway out to each parking stand, and the stop bars there. */
 function taxiPaint(airport: Airport, y: number) {
   const paint: Patch[] = []
   for (const stand of [...airport.gates, ...airport.ramps]) {
-    const lane: Strip = { ...stand, heading: (stand.heading * 180) / Math.PI, length: 1, width: 1 }
+    const lane = standLane(stand)
     paint.push(mark(lane, y, -45, 0, 150, 0.5))
     // Stop bar where the nose wheel parks
     paint.push({ ...mark(lane, y, 0, 0, 0.6, 9), heading: lane.heading })
   }
   return paint
+}
+
+/** White lines on the apron that box in each terminal stand, from the nose back to the tail. */
+function standPaint(airport: Airport, y: number) {
+  const paint: Patch[] = []
+  const { gates } = airport
+  if (airport.kind === 'airstrip' || gates.length < 2) return paint
+  const spacing = Math.hypot(gates[1].x - gates[0].x, gates[1].z - gates[0].z)
+  gates.forEach((stand, i) => {
+    const lane = standLane(stand)
+    // Neighbours share a line, so every stand after the first adds only its far side
+    const before = gates[i - 1]
+    const sides = before ? [-Math.sign(toStrip(lane, before.x, before.z).across)] : [-1, 1]
+    for (const side of sides) paint.push(mark(lane, y, -22, (side * spacing) / 2, 86, 0.3))
+    // A box ahead of the stop bar keeps vehicles clear of the nose
+    paint.push(mark(lane, y, 21, 0, 0.3, 30))
+  })
+  return paint
+}
+
+/**
+ * Pavement that only dresses the scene, which the flight model treats as grass: shoulders
+ * along each runway, the service strip between the apron and the terminal wall, and the
+ * forecourt and car park behind the terminal with its painted bays.
+ */
+function dressing(airport: Airport, y: number) {
+  const shoulders: Patch[] = airport.runways.map(runway => ({
+    ...runway,
+    width: runway.width * 1.16,
+    y
+  }))
+  const service: Patch[] = []
+  const terminal = airport.buildings.find(building => building.kind === 'terminal')
+  const apron = airport.aprons[0]
+  if (terminal && apron) {
+    const apart = toStrip(terminal, apron.x, apron.z).across
+    const gap = Math.abs(apart) - apron.width / 2 - terminal.width / 2
+    if (gap > 1) {
+      const across = Math.sign(apart) * (terminal.width / 2 + gap / 2)
+      service.push(mark(terminal, y, 0, across, terminal.length, gap + 1))
+    }
+  }
+  const roads: Patch[] = []
+  const bays: Patch[] = []
+  const park = carPark(airport)
+  if (park) {
+    roads.push({ ...park, y })
+    // Bays on both sides of a spine down each double row, starting past the forecourt
+    const inward = Math.sign(toStrip(park, airport.runways[0].x, airport.runways[0].z).across)
+    for (let row = 0; row < park.rows; row++) {
+      const spine = inward * (park.width / 2 - FORECOURT - row * ROW - 5.1)
+      bays.push(mark(park, y + 0.05, 0, spine, park.length - 8, 0.15))
+      for (let along = -park.length / 2 + 4; along <= park.length / 2 - 4; along += BAY) {
+        bays.push(mark(park, y + 0.05, along + BAY / 2, spine, 0.15, 10))
+      }
+    }
+  }
+  return { shoulders, service, roads, bays }
 }
 
 /** Two-digit runway number for a heading in degrees, such as 09 or 27. */
@@ -261,68 +500,6 @@ function RunwayWindsock({ airport }: { airport: Airport }) {
   return <Windsock x={spot.x} z={spot.z} base={airport.elevation} />
 }
 
-/** Terminal, hangar, or control tower. Its long side runs along local Z. */
-function BuildingModel({ building, base }: { building: Building; base: number }) {
-  const { length, width, height, kind } = building
-  return (
-    <group
-      position={[building.x, base, building.z]}
-      rotation-y={(-building.heading * Math.PI) / 180}
-    >
-      {kind === 'terminal' && (
-        <>
-          <mesh position-y={height / 2}>
-            <boxGeometry args={[width, height, length]} />
-            <meshStandardMaterial color="#d9d6cc" roughness={0.85} />
-          </mesh>
-          {/* Band of glass around the departure hall, and a roof that overhangs it */}
-          <mesh position-y={height * 0.55}>
-            <boxGeometry args={[width + 0.6, height * 0.45, length + 0.6]} />
-            <meshStandardMaterial color="#27404f" roughness={0.15} metalness={0.5} />
-          </mesh>
-          <mesh position-y={height + 0.6}>
-            <boxGeometry args={[width + 6, 1.2, length + 6]} />
-            <meshStandardMaterial color="#8c9399" roughness={0.6} />
-          </mesh>
-        </>
-      )}
-      {kind === 'hangar' && (
-        <>
-          <mesh position-y={height * 0.35}>
-            <boxGeometry args={[width, height * 0.7, length]} />
-            <meshStandardMaterial color="#b9c0c4" roughness={0.8} />
-          </mesh>
-          {/* Arched roof: half a cylinder lying along the hangar's depth */}
-          <mesh
-            position-y={height * 0.7}
-            rotation-z={QUARTER_TURN}
-            scale={[0.3 * (height / (length / 2)), 1, 1]}
-          >
-            <cylinderGeometry args={[length / 2, length / 2, width, 20, 1, false, 0, Math.PI]} />
-            <meshStandardMaterial color="#8f989e" roughness={0.6} side={DoubleSide} />
-          </mesh>
-        </>
-      )}
-      {kind === 'tower' && (
-        <>
-          <mesh position-y={height * 0.42}>
-            <cylinderGeometry args={[width * 0.32, width * 0.42, height * 0.84, 12]} />
-            <meshStandardMaterial color="#e3ded2" roughness={0.9} />
-          </mesh>
-          <mesh position-y={height * 0.9}>
-            <cylinderGeometry args={[width * 0.75, width * 0.55, height * 0.12, 12]} />
-            <meshStandardMaterial color="#1f2f3a" roughness={0.15} metalness={0.5} />
-          </mesh>
-          <mesh position-y={height * 0.98}>
-            <cylinderGeometry args={[width * 0.8, width * 0.8, height * 0.04, 12]} />
-            <meshStandardMaterial color="#8c9399" roughness={0.6} />
-          </mesh>
-        </>
-      )}
-    </group>
-  )
-}
-
 const BRIDGE_HEIGHT = 4.4
 const door = new Vector3()
 
@@ -404,8 +581,6 @@ function JetBridge({ stand, base, terminal }: { stand: Stand; base: number; term
   )
 }
 
-// Each flat layer is drawn this share of its distance nearer than the one below, so taxiways
-// sit on the ground, runways on taxiways, and paint on runways, without flickering
 /**
  * A fuel truck parked beside a fuel stand, facing the way the stand does: a cab, a chassis,
  * and a white tank with a red band. Its front is toward the stand's heading.
@@ -435,7 +610,16 @@ function FuelTruck({ stand }: { stand: FuelStand }) {
   )
 }
 
-const LAYER = { aprons: 0.0005, runways: 0.001, paint: 0.0015, numbers: 0.002 }
+// Each flat layer is drawn this share of its distance nearer than the one below, so taxiways
+// sit on the ground, runways on taxiways, and paint on runways, without flickering
+const LAYER = {
+  aprons: 0.0005,
+  shoulders: 0.0007,
+  crossing: 0.0009,
+  runways: 0.001,
+  paint: 0.0015,
+  numbers: 0.002
+}
 
 /** Runways, taxiways, aprons, paint, and buildings for every airport on the map. */
 export function Airports() {
@@ -443,6 +627,9 @@ export function Airports() {
   const wet = useGame(state => state.weather === 'rain' || state.weather === 'storm')
   const surfaces = useMemo(() => {
     const runways: Patch[] = []
+    const crossing: Patch[] = []
+    const shoulders: Patch[] = []
+    const taxiways: Patch[] = []
     const taxiLines: Patch[] = []
     const edgeLines: Patch[] = []
     const aprons: Patch[] = []
@@ -450,40 +637,53 @@ export function Airports() {
     const yellow: Patch[] = []
     for (const airport of AIRPORTS) {
       const y = airport.elevation
-      for (const strip of [...airport.taxiways, ...airport.aprons])
-        aprons.push({ ...strip, y: y + 0.07 })
+      for (const strip of airport.taxiways) taxiways.push({ ...strip, y: y + 0.07 })
+      for (const strip of airport.aprons) aprons.push({ ...strip, y: y + 0.07 })
       for (const strip of airport.taxiways) taxiLines.push({ ...strip, y: y + 0.12 })
-      for (const runway of airport.runways) {
-        runways.push({ ...runway, y: y + 0.1 })
+      airport.runways.forEach((runway, i) => {
+        // Where two runways cross, the main one is drawn over the other
+        ;(i === 0 ? runways : crossing).push({ ...runway, y: y + 0.1 })
         edgeLines.push({ ...runway, y: y + 0.13 })
         white.push(...runwayPaint(runway, y + 0.13))
-      }
-      yellow.push(...taxiPaint(airport, y + 0.12))
+      })
+      const dressed = dressing(airport, y + 0.07)
+      shoulders.push(...dressed.shoulders)
+      aprons.push(...dressed.service)
+      taxiways.push(...dressed.roads)
+      white.push(...standPaint(airport, y + 0.12), ...dressed.bays)
+      yellow.push(...taxiPaint(airport, y + 0.12), ...holdPaint(airport, y + 0.12))
     }
     return {
-      runways: patchGeometry(runways),
+      paved: [
+        { geometry: patchGeometry(taxiways), material: pavementMaterial('taxiway', LAYER.aprons) },
+        { geometry: patchGeometry(aprons), material: pavementMaterial('apron', LAYER.aprons) },
+        {
+          geometry: patchGeometry(shoulders),
+          material: pavementMaterial('shoulder', LAYER.shoulders)
+        },
+        {
+          geometry: patchGeometry(crossing),
+          material: pavementMaterial('runway', LAYER.crossing)
+        },
+        { geometry: patchGeometry(runways), material: pavementMaterial('runway', LAYER.runways) }
+      ],
       lines: [...lineOverlays(edgeLines, runwayEdges), ...lineOverlays(taxiLines, taxiCentreline)],
-      aprons: patchGeometry(aprons),
       white: patchGeometry(white),
       yellow: patchGeometry(yellow)
     }
   }, [])
+  useEffect(() => {
+    for (const { material } of surfaces.paved) {
+      material.color.setScalar(wet ? 0.62 : 1)
+      material.roughness = wet ? 0.5 : 0.95
+    }
+  }, [surfaces, wet])
+  const buildings = useMemo(() => ({ ...airportBuildings(), ...buildingMaterials() }), [])
   return (
     <>
-      <mesh geometry={surfaces.aprons} receiveShadow>
-        <meshStandardMaterial
-          color={wet ? '#3f4245' : '#565a5e'}
-          roughness={wet ? 0.55 : 0.95}
-          {...depthBias(LAYER.aprons)}
-        />
-      </mesh>
-      <mesh geometry={surfaces.runways} receiveShadow>
-        <meshStandardMaterial
-          color={wet ? '#26282b' : '#35383c'}
-          roughness={wet ? 0.5 : 0.95}
-          {...depthBias(LAYER.runways)}
-        />
-      </mesh>
+      {surfaces.paved.map(({ geometry, material }) => (
+        <mesh key={geometry.uuid} geometry={geometry} material={material} receiveShadow />
+      ))}
       {/* See-through and never hiding anything, so crossing lines simply overlap */}
       {surfaces.lines.map(group => (
         <mesh key={group.texture.uuid} geometry={group.geometry}>
@@ -501,17 +701,12 @@ export function Airports() {
       <mesh geometry={surfaces.white}>
         <meshLambertMaterial color={WHITE_PAINT} {...depthBias(LAYER.paint)} />
       </mesh>
+      <mesh geometry={buildings.solid} material={buildings.painted} />
+      <mesh geometry={buildings.glass} material={buildings.glazed} />
       {AIRPORTS.map(airport => (
         <group key={airport.name}>
           {airport.runways.map(runway => (
             <RunwayNumbers key={runway.heading} runway={runway} y={airport.elevation + 0.14} />
-          ))}
-          {airport.buildings.map(building => (
-            <BuildingModel
-              key={`${building.x} ${building.z}`}
-              building={building}
-              base={airport.elevation}
-            />
           ))}
           {airport.kind !== 'airstrip' &&
             airport.gates.map(stand => (

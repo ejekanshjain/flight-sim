@@ -1007,13 +1007,19 @@ export function isClearZone(x: number, z: number) {
 }
 
 type Rgb = [number, number, number]
-const SAND: Rgb = [0.78, 0.72, 0.58]
+const SAND: Rgb = [0.8, 0.75, 0.61]
 const SEABED_SAND: Rgb = [0.45, 0.47, 0.4]
-const GRASS: Rgb = [0.4, 0.49, 0.25]
-const DRY_GRASS: Rgb = [0.56, 0.54, 0.33]
-const FOREST: Rgb = [0.2, 0.31, 0.16]
-const MOWN: Rgb = [0.44, 0.54, 0.29]
-const SCREE: Rgb = [0.47, 0.44, 0.4]
+const MEADOW: Rgb = [0.36, 0.41, 0.22]
+const LUSH: Rgb = [0.28, 0.38, 0.19]
+const DRY_GRASS: Rgb = [0.53, 0.5, 0.31]
+const DUNE_GRASS: Rgb = [0.56, 0.55, 0.36]
+const MARSH: Rgb = [0.25, 0.31, 0.19]
+const HEATH: Rgb = [0.39, 0.38, 0.24]
+const TUNDRA: Rgb = [0.43, 0.4, 0.3]
+const FOREST_FLOOR: Rgb = [0.17, 0.25, 0.13]
+const FARMLAND: Rgb = [0.45, 0.46, 0.27]
+const MOWN: Rgb = [0.36, 0.42, 0.22]
+const SCREE: Rgb = [0.45, 0.42, 0.38]
 const SNOW: Rgb = [0.93, 0.95, 0.98]
 const RANGE_EARTH: Rgb = [0.5, 0.42, 0.31]
 const CONCRETE: Rgb = [0.62, 0.61, 0.58]
@@ -1024,11 +1030,29 @@ function mix(out: Rgb, to: Rgb, t: number) {
   out[2] = lerp(out[2], to[2], t)
 }
 
+/** 1 on the kept grass of an airport or a city, fading to 0 over the ground around it. */
+export function mownAt(x: number, z: number) {
+  let mown = 0
+  for (const airport of AIRPORTS) mown = Math.max(mown, airportBlend(airport, x, z))
+  for (const city of CITIES) mown = Math.max(mown, 1 - smoothstep(0, 300, outside(city, x, z)))
+  return mown
+}
+
+/** 1 on the bare ground of the bombing range, the launch complex, and the demolition site. */
+export function bareAt(x: number, z: number) {
+  return Math.max(
+    rangeBlend(x, z),
+    launchBlend(x, z),
+    1 - smoothstep(0, 120, outside(DEMOLITION_GROUNDS, x, z))
+  )
+}
+
 /**
- * Broad ground colour as sRGB values from 0 to 1, written into `out`.
- * The terrain shader adds fine detail and bare rock on steep slopes.
+ * Broad ground colour as sRGB values from 0 to 1, written into `out`. `farm` is the share
+ * of the ground under crops, from 0 to 1. The terrain shader adds the fields, the forest
+ * canopy, the beaches, fine detail, and bare rock on steep slopes.
  */
-export function groundColor(x: number, z: number, out: Rgb) {
+export function groundColor(x: number, z: number, out: Rgb, farm = 0) {
   const height = heightAt(x, z)
   if (height < 0) {
     out[0] = SAND[0]
@@ -1038,16 +1062,25 @@ export function groundColor(x: number, z: number, out: Rgb) {
     return
   }
   const patchy = fbm(x * 0.004, z * 0.004, 2, 91)
-  out[0] = GRASS[0]
-  out[1] = GRASS[1]
-  out[2] = GRASS[2]
-  // Sun-bleached grass on exposed ground, greener in the hollows
-  mix(out, DRY_GRASS, smoothstep(-0.1, 0.5, fbm(x * 0.0017 - 9, z * 0.0017 + 31, 3, 83)) * 0.7)
-  mix(out, FOREST, smoothstep(0.42, 0.6, forestAt(x, z)))
-  let mown = 0
-  for (const airport of AIRPORTS) mown = Math.max(mown, airportBlend(airport, x, z))
-  for (const city of CITIES) mown = Math.max(mown, 1 - smoothstep(0, 300, outside(city, x, z)))
-  mix(out, MOWN, smoothstep(0.5, 0.9, mown))
+  // Rain gathers in the hollows and lowlands, and the wind dries the exposed uplands
+  const moisture = fbm(x * 0.0009 - 9, z * 0.0009 + 31, 3, 83)
+  const dryness = fbm(x * 0.0017 + 5, z * 0.0017 - 12, 3, 87)
+  out[0] = MEADOW[0]
+  out[1] = MEADOW[1]
+  out[2] = MEADOW[2]
+  mix(out, LUSH, smoothstep(0, 0.45, moisture) * 0.75)
+  mix(out, DRY_GRASS, smoothstep(-0.1, 0.45, dryness - moisture * 0.5) * 0.62)
+  // Reeds and dark, wet ground on the flats a little above the beaches
+  const flat = 1 - smoothstep(0.015, 0.05, slopeAt(x, z))
+  mix(out, MARSH, flat * smoothstep(0.05, 0.3, moisture) * (1 - smoothstep(9, 16, height)) * 0.8)
+  // Pale, salt-dried grass behind the beaches
+  mix(out, DUNE_GRASS, (1 - smoothstep(4, 9, height + patchy * 2)) * 0.7)
+  // Rough heath above the meadows, then thin tundra below the scree
+  mix(out, HEATH, smoothstep(110, 300, height + patchy * 50) * 0.8)
+  mix(out, TUNDRA, smoothstep(380, 560, height + patchy * 60) * 0.85)
+  mix(out, FARMLAND, farm * 0.9)
+  mix(out, FOREST_FLOOR, smoothstep(0.36, 0.58, forestAt(x, z)) * (1 - farm))
+  mix(out, MOWN, smoothstep(0.5, 0.9, mownAt(x, z)))
   // The range and the demolition site are bare, churned earth
   mix(out, RANGE_EARTH, smoothstep(0.75, 1, rangeBlend(x, z)) * (0.8 + patchy * 0.2))
   mix(out, CONCRETE, smoothstep(0.85, 1, launchBlend(x, z)))
@@ -1056,7 +1089,7 @@ export function groundColor(x: number, z: number, out: Rgb) {
     RANGE_EARTH,
     (1 - smoothstep(0, 60, outside(DEMOLITION_GROUNDS, x, z))) * (0.7 + patchy * 0.2)
   )
-  mix(out, SCREE, smoothstep(480, 680, height + patchy * 60))
+  mix(out, SCREE, smoothstep(520, 720, height + patchy * 60))
   mix(out, SNOW, smoothstep(900, 1010, height + patchy * 50))
-  mix(out, SAND, 1 - smoothstep(1.5, 5, height))
+  mix(out, SAND, 1 - smoothstep(0.8, 2.4, height))
 }

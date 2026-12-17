@@ -100,17 +100,72 @@ function roofGeometry() {
 const WALLS = ['#e6e0d1', '#d6cab2', '#efece5', '#c8b89c', '#dad6cd']
 const ROOFS = ['#84493a', '#733d33', '#5a5c63', '#96573f', '#696d74']
 
+const HOUSE_WALL_VERTEX = /* glsl */ `
+  #include <begin_vertex>
+  {
+    // Lay the windows out by real size: metres around the wall and up it
+    vec3 size = vec3(
+      length(instanceMatrix[0].xyz),
+      length(instanceMatrix[1].xyz),
+      length(instanceMatrix[2].xyz)
+    );
+    float around = abs(normal.x) > 0.5 ? position.z * size.z : position.x * size.x;
+    vWall = vec3(around, position.y * size.y, abs(normal.y));
+    vHome = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+  }
+`
+const HOUSE_WALL_COLOR = /* glsl */ `
+  #include <color_fragment>
+  // A window every 2.6 m around the wall on each 2.8 m storey, none on the top face
+  vec2 bay = vec2(vWall.x / 2.6 + vHome, vWall.y / 2.8);
+  vec2 inBay = abs(fract(bay) - vec2(0.5, 0.55));
+  float houseWindow = step(inBay.x, 0.2) * step(inBay.y, 0.24) * (1.0 - vWall.z);
+  // Too far to tell one window from the next, the wall keeps its mean shade
+  houseWindow *= 1.0 - smoothstep(500.0, 1500.0, length(vViewPosition));
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.05, 0.07, 0.09), houseWindow * 0.85);
+`
+const HOUSE_WALL_LIGHT = /* glsl */ `
+  #include <emissivemap_fragment>
+  {
+    // At night about half the windows are lit, a different set in every house
+    vec2 room = floor(bay) + vHome * 31.0;
+    float lit = step(0.5, fract(sin(dot(room, vec2(12.9898, 78.233))) * 43758.5453));
+    totalEmissiveRadiance += vec3(1.0, 0.76, 0.44) * houseWindow * lit * night * 1.3;
+  }
+`
+
+/** Wall material for the village houses: dark windows by day, some of them lit at night. */
+function houseWallMaterial() {
+  const material = new MeshStandardMaterial({ roughness: 0.9 })
+  material.onBeforeCompile = shader => {
+    const varyings = 'varying vec3 vWall;\nvarying float vHome;'
+    shader.uniforms.night = nightUniform
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${varyings}`)
+      .replace('#include <begin_vertex>', HOUSE_WALL_VERTEX)
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${varyings}\nuniform float night;`)
+      .replace('#include <color_fragment>', HOUSE_WALL_COLOR)
+      .replace('#include <emissivemap_fragment>', HOUSE_WALL_LIGHT)
+  }
+  material.customProgramCacheKey = () => 'house-wall'
+  return material
+}
+
 /** Clusters of houses, each with a church tower. */
 export function Villages() {
   const [walls, roofs] = useMemo(() => {
     const random = seededRandom(606)
-    const material = new MeshStandardMaterial({ roughness: 0.9 })
     const wallMesh = new InstancedMesh(
       new BoxGeometry(1, 1, 1).translate(0, 0.5, 0),
-      material,
+      houseWallMaterial(),
       HOUSES.length
     )
-    const roofMesh = new InstancedMesh(roofGeometry(), material, HOUSES.length)
+    const roofMesh = new InstancedMesh(
+      roofGeometry(),
+      new MeshStandardMaterial({ roughness: 0.9 }),
+      HOUSES.length
+    )
     const matrix = new Matrix4()
     const position = new Vector3()
     const scale = new Vector3()
@@ -532,10 +587,10 @@ const FACADE_FRAGMENT = /* glsl */ `
 const GLASS_SHEEN = /* glsl */ `
   // Glass reflects more of the bright sky the more steeply you look across it
   float facing = abs(dot(normalize(vViewPosition), normal));
-  totalEmissiveRadiance += vec3(0.5, 0.6, 0.72) * (0.12 + 0.5 * pow(1.0 - facing, 3.0)) * daylight;
+  totalEmissiveRadiance += vec3(0.5, 0.6, 0.72) * (0.12 + 0.5 * pow(max(1.0 - facing, 0.0), 3.0)) * daylight;
 `
 
-/** At night about two windows in five glow, a different set on every building. */
+/** At night about one window in three glows, a different set on every building. */
 function windowGlow(glass: boolean) {
   return /* glsl */ `
   #include <emissivemap_fragment>
@@ -545,9 +600,9 @@ function windowGlow(glass: boolean) {
     // Windows are the darker parts of the facade tile; mullions and walls are pale
     float window = ${glass ? '1.0 - smoothstep(0.72, 0.82, brightness)' : '1.0 - smoothstep(0.45, 0.6, brightness)'};
     vec2 cell = floor(vFacade * 4.0) + vShift * 97.0;
-    float lit = step(0.6, fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453));
+    float lit = step(0.64, fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453));
     vec3 warm = mix(vec3(1.0, 0.78, 0.48), vec3(0.85, 0.9, 1.0), step(0.8, fract(cell.x * 0.37 + cell.y * 0.71)));
-    totalEmissiveRadiance += warm * window * lit * night * 1.4;
+    totalEmissiveRadiance += warm * window * lit * night * 0.8;
   }
   ${glass ? 'GLASS_SHEEN_HERE' : ''}
 `
@@ -583,11 +638,51 @@ function facadeMaterial(glass: boolean, round: boolean) {
   return material
 }
 
-/** Flat roof material that ignores the wall tint of its building. */
+const ROOF_VERTEX = /* glsl */ `
+  #include <begin_vertex>
+  {
+    // Half the roof's size in metres, and each point's place on it from the centre
+    vRoofHalf = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[2].xyz)) * 0.5;
+    vRoof = position.xz * vRoofHalf * 2.0;
+    vRoofSeed = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+  }
+`
+const ROOF_COLOR = /* glsl */ `
+  {
+    // Each building has its own roofing: grey felt, pale gravel, dark membrane, or planted
+    vec3 tone = vRoofSeed < 0.38 ? vec3(0.24, 0.245, 0.25)
+      : vRoofSeed < 0.62 ? vec3(0.36, 0.35, 0.33)
+      : vRoofSeed < 0.82 ? vec3(0.13, 0.135, 0.145)
+      : vRoofSeed < 0.93 ? vec3(0.3, 0.2, 0.15)
+      : vec3(0.11, 0.2, 0.08);
+    float near = 1.0 - smoothstep(900.0, 2600.0, length(vViewPosition));
+    // A pale parapet runs around the edge
+    float inset = min(vRoofHalf.x - abs(vRoof.x), vRoofHalf.y - abs(vRoof.y));
+    tone = mix(tone, vec3(0.5, 0.49, 0.47), (1.0 - smoothstep(0.6, 1.0, inset)) * near);
+    // Plant stands here and there on a 7 m grid, clear of the parapet
+    vec2 spot = vRoof / 7.0 + vRoofSeed * 13.0;
+    vec2 inSpot = abs(fract(spot) - 0.5);
+    float unit = step(0.7, fract(sin(dot(floor(spot), vec2(12.9898, 78.233))) * 43758.5453));
+    unit *= step(inSpot.x, 0.26) * step(inSpot.y, 0.2) * step(4.0, inset) * near;
+    tone = mix(tone, vec3(0.55, 0.57, 0.6) * (0.7 + 0.6 * step(inSpot.y, 0.1)), unit);
+    diffuseColor.rgb = tone;
+  }
+`
+
+/**
+ * Flat roof material that ignores the wall tint of its building, and paints each roof with
+ * its own covering, a parapet, and rooftop plant.
+ */
 function roofMaterial() {
-  const material = new MeshStandardMaterial({ color: '#85878a', roughness: 0.9 })
+  const material = new MeshStandardMaterial({ roughness: 0.9 })
   material.onBeforeCompile = shader => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', '')
+    const varyings = 'varying vec2 vRoof;\nvarying vec2 vRoofHalf;\nvarying float vRoofSeed;'
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${varyings}`)
+      .replace('#include <begin_vertex>', ROOF_VERTEX)
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${varyings}`)
+      .replace('#include <color_fragment>', ROOF_COLOR)
   }
   material.customProgramCacheKey = () => 'city-roof'
   return material
@@ -777,8 +872,8 @@ function streetTexture(plan: (typeof CITY_PLANS)[number]) {
 
   const INNER = {
     buildings: '#85867f',
-    houses: '#6b7a4c',
-    park: '#557a38',
+    houses: '#5c6748',
+    park: '#4d6638',
     plaza: '#c2b9a6',
     hospital: '#a9aba4',
     gateway: '#c2b9a6'
@@ -923,7 +1018,7 @@ export function Cities() {
   )
 }
 
-const PARK_GREENS = ['#3f5f2c', '#4a6b31', '#365428', '#56743a']
+const PARK_GREENS = ['#3c5630', '#46602f', '#34502b', '#506a39']
 
 const ROAD_WIDTH = 12
 

@@ -1,4 +1,4 @@
-import { Color, Vector3 } from 'three'
+import { Color, ShaderChunk, Vector3 } from 'three'
 
 /**
  * Sky, haze, and light shared by every shader so they agree at the horizon.
@@ -24,7 +24,7 @@ export const sunGlow = new Color(0, 0, 0)
 export const fogUniform = { value: FOG_DENSITY }
 /** 1 at night, 0 by day. Lights grow and windows glow with it. */
 export const nightUniform = { value: 0 }
-/** 1 under a clear sky, 0 in fog where the sun, moon, and stars are hidden. */
+/** 1 under a clear sky. 0 in fog or under an overcast, which hide the sun, moon, and stars. */
 export const clearSkyUniform = { value: 1 }
 /** Brightness of unlit sprites and water, 1 at midday. */
 export const lightLevel = { value: 1 }
@@ -35,16 +35,45 @@ export const cloudLight = { value: new Color(1, 1, 1) }
 export const SKY_GLSL = /* glsl */ `
   vec3 skyColor(vec3 direction) {
     float up = clamp(direction.y, 0.0, 1.0);
+    // The blue deepens fast above the horizon, then darkens slowly toward the zenith
+    vec3 color = mix(horizonColor, zenithColor, pow(up, 0.46));
+    color *= mix(vec3(1.0), vec3(0.7, 0.76, 0.86), up * up);
     // A pale band of haze sits on the horizon and thins quickly with height
-    vec3 color = mix(horizonColor, zenithColor, pow(up, 0.42));
     return mix(color, horizonColor * 1.04, exp(-up * 9.0) * 0.6);
   }
+`
+
+/**
+ * GLSL statements that fade `color` into the haze over `distance` metres. Clear air first
+ * lends distant ground a blue cast, as it does on a fine day, then the haze closes in.
+ * Fog and rain are too thick for the blue to show.
+ */
+const hazeBlend = (color: string, distance: string, hazeColor: string) => /* glsl */ `
+  // At the rim of a surface seen edge-on, the distance handed to a pixel can come out
+  // hugely negative. Its size keeps the result finite there.
+  float hazeReach = abs(${distance});
+  float hazeShare = 1.0 - exp(-fogDensity * fogDensity * hazeReach * hazeReach);
+  float clearAir = clamp(1.4 - fogDensity * 7000.0, 0.0, 1.0);
+  float airLight = (1.0 - exp(-hazeReach * fogDensity * 0.9)) * clearAir * 0.34;
+  vec3 airColor = dot(${hazeColor}, vec3(0.3, 0.55, 0.15)) * vec3(0.56, 0.76, 1.1);
+  ${color} = mix(mix(${color}, airColor, airLight), ${hazeColor}, hazeShare);
 `
 
 /** GLSL: blends a colour into the haze by distance, matching the scene fog. */
 export const HAZE_GLSL = /* glsl */ `
   vec3 applyHaze(vec3 color, float distance) {
-    float haze = 1.0 - exp(-fogDensity * fogDensity * distance * distance);
-    return mix(color, horizonColor, haze);
+    ${hazeBlend('color', 'distance', 'horizonColor')}
+    return color;
   }
+`
+
+// Every built-in material fades into the same haze as the custom shaders above
+ShaderChunk.fog_fragment = /* glsl */ `
+  #ifdef USE_FOG
+    #ifdef FOG_EXP2
+      ${hazeBlend('gl_FragColor.rgb', 'vFogDepth', 'fogColor')}
+    #else
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, smoothstep(fogNear, fogFar, vFogDepth));
+    #endif
+  #endif
 `

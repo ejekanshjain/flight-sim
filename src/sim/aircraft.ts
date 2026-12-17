@@ -105,8 +105,12 @@ export type GaugeSpec = {
   }
 }
 
+/** The real family an airliner belongs to, which sets its nose, windscreen, and paint. */
+export type AirlinerFamily = 'a320' | 'b737' | 'b787' | 'a350' | 'b777' | 'a330' | 'an225' | 'atr'
+
 export type AirlinerShape = {
   type: 'airliner'
+  family?: AirlinerFamily
   /** Concorde keeps the airliner proportions for gates and maps, with its own model. */
   variant?: 'concorde'
   /** Fuselage radius, and how much taller than wide it is. */
@@ -1021,6 +1025,7 @@ const A321 = airliner({
   climb: 2500,
   shape: {
     type: 'airliner',
+    family: 'a320',
     radius: 1.98,
     tall: 1.05,
     noseZ: -20.8,
@@ -1088,6 +1093,7 @@ const ATR72 = airliner({
   climb: 1355,
   shape: {
     type: 'airliner',
+    family: 'atr',
     radius: 1.43,
     tall: 1,
     noseZ: -12.8,
@@ -1142,6 +1148,7 @@ const B737 = airliner({
   climb: 2500,
   shape: {
     type: 'airliner',
+    family: 'b737',
     radius: 1.88,
     tall: 1,
     noseZ: -17.4,
@@ -1197,6 +1204,7 @@ const B787 = airliner({
   climb: 2700,
   shape: {
     type: 'airliner',
+    family: 'b787',
     radius: 2.95,
     tall: 1,
     noseZ: -27.5,
@@ -1253,6 +1261,7 @@ const A350 = airliner({
   climb: 2600,
   shape: {
     type: 'airliner',
+    family: 'a350',
     radius: 2.98,
     tall: 1.02,
     noseZ: -35,
@@ -1318,6 +1327,7 @@ const BELUGA = airliner({
   climb: 2000,
   shape: {
     type: 'airliner',
+    family: 'a330',
     radius: 2.82,
     tall: 1,
     noseZ: -28.4,
@@ -1388,6 +1398,7 @@ const AN225 = airliner({
   climb: 1700,
   shape: {
     type: 'airliner',
+    family: 'an225',
     radius: 4,
     tall: 1.075,
     noseZ: -32,
@@ -1457,6 +1468,7 @@ const B777 = airliner({
   climb: 2100,
   shape: {
     type: 'airliner',
+    family: 'b777',
     radius: 3.1,
     tall: 1,
     noseZ: -36.2,

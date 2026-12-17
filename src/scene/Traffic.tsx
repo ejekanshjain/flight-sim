@@ -1,18 +1,21 @@
 import { useFrame } from '@react-three/fiber'
 import { useMemo } from 'react'
-import { CircleGeometry, CylinderGeometry, Group, Mesh, MeshStandardMaterial } from 'three'
+import { CylinderGeometry, Group, Mesh, MeshStandardMaterial } from 'three'
 import { game } from '../game/game'
 import type { OtherAircraft } from '../game/traffic'
-import { airlinerParts } from './Aircraft'
+import { finRoot, tailplaneHeight } from '../sim/aircraft'
+import { airlinerParts } from './airliner'
 
 const QUARTER_TURN = Math.PI / 2
 const DARK = new MeshStandardMaterial({ color: '#1e2226', roughness: 0.6 })
+const METAL = new MeshStandardMaterial({ color: '#d6dade', roughness: 0.3, metalness: 0.8 })
+const BELLY = new MeshStandardMaterial({ color: '#c3c8cd', roughness: 0.45 })
 
 /** Builds a complete airliner as one object, for aircraft the player does not fly. */
 function buildAirliner(craft: OtherAircraft) {
   const { shape } = craft
   const { wing, radius } = shape
-  const parts = airlinerParts(shape)
+  const parts = airlinerParts(shape, false)
   const paint = new MeshStandardMaterial({ color: shape.paint, roughness: 0.4, metalness: 0.1 })
   const accent = new MeshStandardMaterial({ color: shape.accent, roughness: 0.45 })
   const aircraft = new Group()
@@ -23,41 +26,47 @@ function buildAirliner(craft: OtherAircraft) {
   }
   add(new Mesh(parts.fuselage.nose, parts.skin))
   add(new Mesh(parts.fuselage.body, parts.skin))
+  add(new Mesh(parts.fairing, wing.y > 0 ? paint : BELLY))
+  if (parts.hump && parts.humpSkin) add(new Mesh(parts.hump, parts.humpSkin))
 
   parts.wings.forEach((geometry, side) => {
     const sign = side === 1 ? 1 : -1
     const panel = new Group()
     panel.position.y = wing.y
     panel.rotation.z = wing.dihedral * sign
-    add(new Mesh(geometry, paint), panel)
-    add(new Mesh(parts.flaps[side], paint), panel)
-    add(new Mesh(parts.tips[side], paint), panel)
+    add(new Mesh(geometry, parts.wingSkin), panel)
+    const tip = parts.tips[side]
+    if (tip) add(new Mesh(tip, wing.fold ? parts.wingSkin : accent), panel)
+    const canoes = parts.canoes[side]
+    if (canoes) add(new Mesh(canoes, parts.wingSkin), panel)
     aircraft.add(panel)
-    for (const [x, z] of shape.engines) {
-      const nacelle = add(
-        new Mesh(
-          new CylinderGeometry(
-            shape.engineRadius * 0.7,
-            shape.engineRadius,
-            shape.engineLength,
-            20,
-            1,
-            true
-          ),
-          paint
-        )
-      )
-      nacelle.rotation.x = QUARTER_TURN
-      nacelle.position.set(x * sign, shape.engineY, z + shape.engineLength / 2)
-      const fan = add(new Mesh(new CircleGeometry(shape.engineRadius * 0.97, 20), DARK))
-      fan.rotation.y = Math.PI
-      fan.position.set(x * sign, shape.engineY, z + shape.engineLength * 0.12)
-    }
+    shape.engines.forEach(([x, z], k) => {
+      const engine = new Group()
+      engine.position.set(x * sign, shape.engineY, z)
+      const { turbofan, turboprop } = parts
+      if (turbofan && parts.fanSkin) {
+        add(new Mesh(turbofan.cowl, paint), engine)
+        add(new Mesh(turbofan.lip, METAL), engine)
+        add(new Mesh(turbofan.fan, parts.fanSkin), engine)
+        add(new Mesh(turbofan.core, DARK), engine)
+        add(new Mesh(parts.pylons[k], paint), engine)
+      }
+      if (turboprop) {
+        add(new Mesh(turboprop.nacelle, paint), engine)
+        add(new Mesh(turboprop.spinner, paint), engine)
+      }
+      aircraft.add(engine)
+    })
   })
 
-  const tailLift = radius * 0.75
-  for (const geometry of parts.stabs) add(new Mesh(geometry, paint)).position.y = tailLift * 0.55
-  add(new Mesh(parts.fin, accent)).position.y = radius * shape.tall * 0.7 + tailLift * 0.5
+  const stabs = new Group()
+  stabs.position.y = tailplaneHeight(shape)
+  if (shape.tTail) stabs.position.z = parts.finTipZ - parts.stabRootZ
+  for (const geometry of parts.stabs) add(new Mesh(geometry, paint), stabs)
+  aircraft.add(stabs)
+  if (!shape.twinTail) {
+    add(new Mesh(parts.fin, parts.finSkin)).position.y = finRoot(shape) * 0.7 + radius * 0.75 * 0.5
+  }
 
   // Legs and wheels, hidden once the aircraft has climbed away
   const gear = new Group()

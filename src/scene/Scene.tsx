@@ -18,6 +18,7 @@ import { AircraftLights, LandingLight, TownLights } from './NightLights'
 import { PhotoCamera } from './PhotoCamera'
 import { RescueBoat } from './Rescue'
 import { ApproachPath, RunwayLights } from './RunwayLights'
+import { Reflections } from './reflections'
 import { Balloons, Birds, Boats, Cities, Lighthouse, Roads, Villages } from './Scenery'
 import { Storm } from './Storm'
 import { LaunchComplex, SpaceShips } from './space/LaunchSite'
@@ -104,6 +105,7 @@ export function Scene() {
         </>
       )}
       <Environment />
+      <Reflections />
       <CameraRig />
       <PhotoCamera />
       <group visible={map}>

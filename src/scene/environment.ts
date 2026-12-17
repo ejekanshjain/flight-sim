@@ -57,16 +57,16 @@ const palette = (p: {
 
 const PALETTES: Record<TimeOfDay, Palette> = {
   morning: palette({
-    sun: [0.95, 0.24, 0.2],
-    sunColor: '#ffd2a0',
-    sunIntensity: 2.4,
-    sky: '#c8c9da',
-    ground: '#5d5546',
-    ambient: 0.9,
-    horizon: '#e3d2c4',
-    zenith: '#5a84c2',
-    glow: '#7a4422',
-    light: 0.88,
+    sun: [0.9, 0.38, 0.2],
+    sunColor: '#ffe0b8',
+    sunIntensity: 2.8,
+    sky: '#bfd1ee',
+    ground: '#5f5a4c',
+    ambient: 0.98,
+    horizon: '#d3dbe3',
+    zenith: '#3a72c4',
+    glow: '#8c5a2a',
+    light: 0.9,
     night: 0
   }),
   noon: palette({
@@ -76,29 +76,29 @@ const PALETTES: Record<TimeOfDay, Palette> = {
     sky: '#c3d8f2',
     ground: '#6a6450',
     ambient: 1.05,
-    horizon: '#bfd3e2',
-    zenith: '#2f6fc0',
+    horizon: '#c2d6e6',
+    zenith: '#2766bc',
     glow: '#000000',
     light: 1,
     night: 0
   }),
   evening: palette({
-    sun: [-0.95, 0.1, -0.22],
-    sunColor: '#ffa868',
-    sunIntensity: 2,
-    sky: '#b6a4b8',
-    ground: '#4e4239',
-    ambient: 0.75,
-    horizon: '#e8b48e',
-    zenith: '#3d5a97',
-    glow: '#a3461c',
-    light: 0.72,
+    sun: [-0.95, 0.15, -0.22],
+    sunColor: '#ffb87c',
+    sunIntensity: 3.1,
+    sky: '#aab4d6',
+    ground: '#57514a',
+    ambient: 1.2,
+    horizon: '#c9c2bb',
+    zenith: '#2f5298',
+    glow: '#c2742a',
+    light: 0.76,
     night: 0
   }),
   night: palette({
     sun: [-0.35, 0.62, 0.55],
     sunColor: '#a8bde6',
-    sunIntensity: 0.32,
+    sunIntensity: 0.36,
     sky: '#2a3a5e',
     ground: '#0d0e14',
     ambient: 0.55,
@@ -175,7 +175,7 @@ export function updateEnvironment(
   sunColor.copy(day.sunColor)
   sunGlow.copy(day.glow).multiplyScalar(1 - dull)
   nightUniform.value = day.night
-  clearSkyUniform.value = 1 - Math.max(misty, cell)
+  clearSkyUniform.value = 1 - dull
 
   // Overcast skies turn grey at the brightness of the clear sky, darker in rain and storms
   const gloom = storm ? 0.42 : weather === 'rain' ? 0.62 : weather === 'fog' ? 0.95 : 0.8
@@ -212,7 +212,9 @@ export function updateEnvironment(
 
   lightLevel.value = day.light * (1 - (storm ? 0.55 : 0.3) * dull)
   cloudLight.value.copy(day.sunColor).lerp(grey.setScalar(1), 0.55 + 0.35 * dull)
-  cloudLight.value.multiplyScalar(day.light * (1 - (storm ? 0.5 : 0.25) * dull))
+  // Moonlight leaves clouds only a little paler than the night sky
+  const moonlit = 1 - 0.55 * day.night
+  cloudLight.value.multiplyScalar(day.light * moonlit * (1 - (storm ? 0.5 : 0.25) * dull))
 
   if (flash <= 0.001) return
   // Lightning lights the sky, the cloud, and everything under it for a moment
