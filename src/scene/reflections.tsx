@@ -58,6 +58,8 @@ const FRAGMENT = /* glsl */ `
 `
 // Seconds between looks at the sky, so a storm's lightning cannot rebuild it every frame
 const CHECK_EVERY = 0.6
+// Pixels along each side of the sky's picture. Building it takes a moment, so it is small.
+const SKY_SIZE = 64
 
 /**
  * Keeps the picture of the sky that shiny materials mirror in step with the time of day
@@ -107,7 +109,8 @@ export function Reflections() {
     const now = [horizon, zenith, sunGlow, environment.ground].map(c => c.getHexString()).join()
     if (now === s.seen) return
     s.seen = now
-    const target = generator.fromScene(view.scene, 0.03, 1, 100)
+    // The sky is a soft gradient, so a small picture of it mirrors as well as a big one
+    const target = generator.fromScene(view.scene, 0.03, 1, 100, { size: SKY_SIZE })
     const first = sky === null
     sky = target.texture
     for (const material of materials) {

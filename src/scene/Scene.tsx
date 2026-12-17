@@ -2,6 +2,7 @@ import { advance, Canvas, useFrame, useThree } from '@react-three/fiber'
 import { useEffect } from 'react'
 import type { WebGLRenderer } from 'three'
 import { game, useGame } from '../game/game'
+import { refreshesPerFrame } from '../game/settings'
 import { AirCombat } from './AirCombat'
 import { Aircraft } from './Aircraft'
 import { Airports } from './Airports'
@@ -11,8 +12,9 @@ import { CameraRig } from './CameraRig'
 import { CityStreets } from './CityStreets'
 import { DemolitionSite } from './Demolition'
 import { Effects } from './Effects'
-import { Glow } from './Glow'
+import { Output } from './Glow'
 import { Helipads } from './Helipads'
+import { reversedDepth } from './logDepth'
 import { MissionGates } from './MissionGates'
 import { AircraftLights, LandingLight, TownLights } from './NightLights'
 import { PhotoCamera } from './PhotoCamera'
@@ -33,29 +35,35 @@ function Simulation() {
   return null
 }
 
-// Frames come at most this often while the cap is on
-const CAPPED_INTERVAL = 1000 / 60
-// Milliseconds a screen refresh may come early and still draw, so a 60 Hz screen keeps
-// every frame
-const EARLY = 2
+// Refresh intervals kept to work out how fast the screen refreshes
+const INTERVALS_KEPT = 31
 
 /**
- * Draws each frame in place of the renderer's own loop. With the cap on, it skips screen
- * refreshes to draw at most 60 frames a second, so 120 Hz and faster screens run cooler.
+ * Draws each frame in place of the renderer's own loop. A frame rate cap shows each frame
+ * for a whole number of screen refreshes, so a fast screen runs cooler and frames still
+ * come in a steady rhythm.
  * Photo mode holds the scene clock still, which freezes the water and blinking lights.
  */
 function FrameLoop() {
   const clock = useThree(state => state.clock)
   useEffect(() => {
     let last: number | null = null
-    let next = 0
+    let previous: number | null = null
+    let refresh = 0
+    const intervals: number[] = []
     let id = requestAnimationFrame(function draw(now) {
       id = requestAnimationFrame(draw)
       const { frameCap, photo } = game.getState()
-      if (frameCap) {
-        if (now < next - EARLY) return
-        // Kept in step with the refreshes, and caught up after a stall without a burst
-        next = Math.min(Math.max(next + CAPPED_INTERVAL, now), now + CAPPED_INTERVAL)
+      // The screen's refresh interval is the middle one of the last few between callbacks
+      if (previous !== null) {
+        intervals.push(now - previous)
+        if (intervals.length > INTERVALS_KEPT) intervals.shift()
+      }
+      previous = now
+      refresh++
+      if (frameCap !== 'unlimited' && intervals.length > 8) {
+        const middle = [...intervals].sort((a, b) => a - b)[intervals.length >> 1]
+        if (refresh % refreshesPerFrame(frameCap, 1000 / middle) !== 0) return
       }
       const seconds = last === null || photo ? 0 : (now - last) / 1000
       last = now
@@ -83,15 +91,23 @@ export function Scene() {
   const space = useGame(state => state.mode === 'space')
   // Low over the islands a spaceflight is drawn on the map
   const map = useGame(state => state.mode === 'air' || state.spaceView === 'low')
+  const reversed = reversedDepth()
   return (
     <Canvas
       shadows={shadows}
       dpr={sharp ? [1, 2] : 1}
       camera={{ fov: 58, near: 1, far: 60_000 }}
-      // Depth precision spread evenly from 1 m to 60 km, so the sea and gently sloping
-      // beaches far away stay apart instead of flickering through each other. Laptops with
-      // two graphics chips use the faster one.
-      gl={{ logarithmicDepthBuffer: true, powerPreference: 'high-performance' }}
+      // Depth stays precise from 1 m to 60 km, so the sea and gently sloping beaches far
+      // away stay apart instead of flickering through each other: with a reversed depth
+      // buffer where the browser has one, or else a logarithmic one. The reversed buffer is
+      // always drawn through `Output`, so the screen itself needs no smoothing. Laptops
+      // with two graphics chips use the faster one.
+      gl={{
+        reversedDepthBuffer: true,
+        logarithmicDepthBuffer: true,
+        antialias: !reversed,
+        powerPreference: 'high-performance'
+      }}
       frameloop="never"
       onCreated={({ gl }) => game.setSoftwareGraphics(drawsInSoftware(gl))}
     >
@@ -144,7 +160,7 @@ export function Scene() {
         <Aircraft />
         <Effects />
       </group>
-      {glow && <Glow />}
+      {(glow || reversed) && <Output glow={glow} />}
     </Canvas>
   )
 }

@@ -46,6 +46,7 @@ import { Pilot } from './pilot'
 import type { Prompts } from './prompts'
 import {
   type ControlsChoice,
+  type FrameCap,
   GRAPHICS_PRESETS,
   type Graphics,
   type GraphicsPreset,
@@ -103,8 +104,8 @@ export type GameState = {
   /** The map starts small. M enlarges it, then hides it. */
   map: MapSize
   graphics: Graphics
-  /** At most 60 frames a second, or as many as the computer can draw. */
-  frameCap: boolean
+  /** How often the game draws: near 60 frames a second, at most 30, or every refresh. */
+  frameCap: FrameCap
   /** The browser draws without the graphics card, which makes the game slow and hot. */
   softwareGraphics: boolean
   weather: Weather
@@ -690,7 +691,7 @@ class Game {
   toggleMuted = () => this.change({ muted: !this.state.muted })
   setCoach = (on: boolean) => this.change({ coach: on })
   setControls = (controls: ControlsChoice) => this.change({ controls })
-  setFrameCap = (on: boolean) => this.change({ frameCap: on })
+  setFrameCap = (frameCap: FrameCap) => this.change({ frameCap })
   /** Records whether the browser draws without the graphics card, for the menu to warn. */
   setSoftwareGraphics = (software: boolean) => this.setState({ softwareGraphics: software })
   /** Enters or leaves the bombsight. It only opens with bombs aboard. */

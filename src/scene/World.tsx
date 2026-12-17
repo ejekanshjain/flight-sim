@@ -187,7 +187,7 @@ export function Sky() {
     material.uniforms.time.value = clock.elapsedTime
   })
   return (
-    <mesh ref={mesh} scale={40_000} renderOrder={-1} frustumCulled={false} material={material}>
+    <mesh ref={mesh} scale={40_000} renderOrder={1} frustumCulled={false} material={material}>
       <sphereGeometry args={[1, 32, 24]} />
     </mesh>
   )

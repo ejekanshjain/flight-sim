@@ -77,9 +77,10 @@ export function GoalMarker({ panel }: { panel: RefObject<HTMLDivElement | null> 
         const shown = goal !== null && game.getState().status === 'flying'
         box.hidden = !shown
         if (!goal || !shown) return
-        point.set(goal.x, goal.y + 2, goal.z).project(camera)
+        point.set(goal.x, goal.y + 2, goal.z)
+        const behind = point.clone().applyMatrix4(camera.matrixWorldInverse).z > 0
+        point.project(camera)
         // A point behind the camera projects mirrored, so flip it back to point the way round
-        const behind = point.z > 1
         if (behind) point.multiplyScalar(-1)
         const width = window.innerWidth
         const x = ((point.x + 1) / 2) * width

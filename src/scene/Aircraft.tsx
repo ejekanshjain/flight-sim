@@ -1,6 +1,7 @@
 import { useFrame } from '@react-three/fiber'
 import { type ReactNode, type RefObject, useMemo, useRef } from 'react'
 import {
+  BoxGeometry,
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
@@ -14,6 +15,7 @@ import {
   SRGBColorSpace,
   Vector3
 } from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { game, useGame } from '../game/game'
 import { PART_NAMES, type PartName } from '../game/wreck'
 import {
@@ -47,9 +49,11 @@ import {
   type SurfaceStation,
   sectionAt,
   smoothSections,
+  strutGeometry,
   surfaceGeometry,
   thickWingGeometry,
   type WingStation,
+  wheelGeometry,
   wingGeometry
 } from './shapes'
 
@@ -1076,6 +1080,64 @@ function FighterModel(props: { spec: AircraftSpec; shape: Extract<Shape, { type:
 const wheelSpots = (axles: number) =>
   Array.from({ length: axles * 2 }, (_, i): [number, number] => [i % 2 ? 1 : -1, Math.floor(i / 2)])
 
+/**
+ * An airliner's gear leg as three shapes, one for each paint, however many wheels it
+ * carries: the housing, brace, truck, axles, and hubs; the tyres; and the bright oleo the
+ * leg slides on. The leg hangs from the origin and reaches `drop` metres down to its axles.
+ */
+function gearLegParts(size: number, drop: number, pairs: number, nose: boolean) {
+  const spread = size * 2.3
+  const frame: BufferGeometry[] = [
+    strutGeometry([0, 0, 0], [0, drop * 0.6, 0], size * 0.24),
+    strutGeometry(
+      [0, drop * 0.5, 0],
+      [0, drop * 0.05, nose ? -size * 1.7 : size * 1.9],
+      size * 0.09
+    )
+  ]
+  if (pairs > 1) {
+    const truck = (pairs - 1) * spread + size * 0.6
+    frame.push(new BoxGeometry(size * 0.3, size * 0.3, truck).translate(0, drop, 0))
+  }
+  const tyres: BufferGeometry[] = []
+  for (let axle = 0; axle < pairs; axle++) {
+    const z = (axle - (pairs - 1) / 2) * spread
+    frame.push(wheelGeometry([0, drop, z], size * 0.12, size * 1.3))
+    for (const side of [-1, 1]) {
+      const at: [number, number, number] = [side * size * 0.62, drop, z]
+      tyres.push(wheelGeometry(at, size, size * 0.62))
+      frame.push(wheelGeometry(at, size * 0.52, size * 0.66))
+    }
+  }
+  return {
+    frame: mergeGeometries(frame),
+    tyres: mergeGeometries(tyres),
+    oleo: strutGeometry([0, drop * 0.6, 0], [0, drop, 0], size * 0.15)
+  }
+}
+
+/** One airliner gear leg, drawn with a material for each of its three paints. */
+function GearLeg(props: {
+  size: number
+  drop: number
+  pairs: number
+  nose: boolean
+  leg: Material
+  rubber: Material
+  oleo: Material
+}) {
+  const { size, drop, pairs, nose } = props
+  const built = useMemo(() => gearLegParts(size, drop, pairs, nose), [size, drop, pairs, nose])
+  useDisposal(built)
+  return (
+    <>
+      <mesh castShadow material={props.leg} geometry={built.frame} />
+      <mesh castShadow material={props.rubber} geometry={built.tyres} />
+      <mesh material={props.oleo} geometry={built.oleo} />
+    </>
+  )
+}
+
 // Propeller speed in rpm at 100%, and the share of it a turboprop holds on the ground
 const TURBOPROP_RPM = 1200
 const GROUND_PROP_SPEED = 0.71
@@ -1208,15 +1270,9 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
 
   const [nose, leftMain, rightMain] = spec.contactPoints.map(point => point.position)
   const tyre = -nose.y * 0.16
-  /**
-   * Gear leg with a truck of wheels. `pairs` is how many axles the truck has. The leg hangs
-   * from a housing, slides on a bright oleo, and is held by a brace.
-   */
+  /** Gear leg with a truck of wheels, hung at its mount. `pairs` is how many axles it has. */
   const leg = (index: number, bottom: Vector3, pairs: number, mountY: number) => {
     const size = index === 0 ? tyre * 0.8 : tyre
-    const drop = bottom.y + size - mountY
-    const spread = size * 2.3
-    const truck = (pairs - 1) * spread
     return (
       <group
         key={index}
@@ -1225,42 +1281,15 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         }}
         position={[bottom.x, mountY, bottom.z]}
       >
-        <Strut from={[0, 0, 0]} to={[0, drop * 0.6, 0]} radius={size * 0.24} material={extra.leg} />
-        <Strut
-          from={[0, drop * 0.6, 0]}
-          to={[0, drop, 0]}
-          radius={size * 0.15}
-          material={paint.metal}
+        <GearLeg
+          size={size}
+          drop={bottom.y + size - mountY}
+          pairs={pairs}
+          nose={index === 0}
+          leg={extra.leg}
+          rubber={paint.dark}
+          oleo={paint.metal}
         />
-        <Strut
-          from={[0, drop * 0.5, 0]}
-          to={[0, drop * 0.05, index === 0 ? -size * 1.7 : size * 1.9]}
-          radius={size * 0.09}
-          material={extra.leg}
-        />
-        {pairs > 1 && (
-          <mesh castShadow material={extra.leg} position={[0, drop, 0]}>
-            <boxGeometry args={[size * 0.3, size * 0.3, truck + size * 0.6]} />
-          </mesh>
-        )}
-        {wheelSpots(pairs).map(([side, axle]) => (
-          <Wheel
-            key={`${axle} ${side}`}
-            position={[side * size * 0.62, drop, (axle - (pairs - 1) / 2) * spread]}
-            radius={size}
-            material={paint.dark}
-          />
-        ))}
-        {Array.from({ length: pairs }, (_, axle) => axle).map(axle => (
-          <mesh
-            key={axle}
-            material={extra.leg}
-            position={[0, drop, (axle - (pairs - 1) / 2) * spread]}
-            rotation-z={QUARTER_TURN}
-          >
-            <cylinderGeometry args={[size * 0.12, size * 0.12, size * 1.3, 8]} />
-          </mesh>
-        ))}
       </group>
     )
   }
@@ -1325,7 +1354,7 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         {turbofan && built.fanSkin && (
           <>
             <mesh castShadow material={extra.cowl} geometry={turbofan.cowl} />
-            <mesh castShadow material={paint.metal} geometry={turbofan.lip} />
+            <mesh material={paint.metal} geometry={turbofan.lip} />
             <mesh material={extra.duct} geometry={turbofan.duct} />
             <mesh material={built.fanSkin} geometry={turbofan.fan} />
             <mesh material={paint.dark} geometry={turbofan.spinner} />

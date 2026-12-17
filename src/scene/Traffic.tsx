@@ -1,94 +1,112 @@
 import { useFrame } from '@react-three/fiber'
 import { useMemo } from 'react'
-import { CylinderGeometry, Group, Mesh, MeshStandardMaterial } from 'three'
+import { Group, Matrix4, Mesh, MeshStandardMaterial } from 'three'
 import { game } from '../game/game'
 import type { OtherAircraft } from '../game/traffic'
 import { finRoot, tailplaneHeight } from '../sim/aircraft'
 import { airlinerParts } from './airliner'
+import { paintedParts, placedParts, strutGeometry, wheelGeometry } from './shapes'
 
-const QUARTER_TURN = Math.PI / 2
-const DARK = new MeshStandardMaterial({ color: '#1e2226', roughness: 0.6 })
-const METAL = new MeshStandardMaterial({ color: '#d6dade', roughness: 0.3, metalness: 0.8 })
+const DARK = '#1e2226'
+const METAL = '#c9cdd2'
+// Every part in one plain colour, on every aircraft, shares this material
+const PAINTED = new MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.1 })
+// Beyond this many metres an airliner is smaller than a pixel, so it is not drawn
+const RANGE = 25_000
 
-/** Builds a complete airliner as one object, for aircraft the player does not fly. */
+/**
+ * Builds a complete airliner for aircraft the player does not fly. Its parts are merged by
+ * the paint they take, so the whole aircraft costs six draws: the fuselage, the wings, the
+ * fin, the fans, everything in a plain colour, and the landing gear.
+ */
 function buildAirliner(craft: OtherAircraft) {
   const { shape } = craft
   const { wing, radius } = shape
   const parts = airlinerParts(shape, false)
   const { colours } = parts
-  const paint = new MeshStandardMaterial({ color: colours.paint, roughness: 0.4, metalness: 0.1 })
-  const accent = new MeshStandardMaterial({ color: colours.winglet, roughness: 0.45 })
-  const cowl = new MeshStandardMaterial({ color: colours.cowl, roughness: 0.4 })
-  const belly = new MeshStandardMaterial({ color: colours.belly, roughness: 0.45 })
   const aircraft = new Group()
-  const add = (mesh: Mesh, parent: Group = aircraft) => {
+  const add = (mesh: Mesh) => {
     mesh.castShadow = true
-    parent.add(mesh)
+    aircraft.add(mesh)
     return mesh
   }
-  add(new Mesh(parts.fuselage.nose, parts.skin))
-  add(new Mesh(parts.fuselage.body, parts.skin))
-  add(new Mesh(parts.fairing, wing.y > 0 ? paint : belly))
+  const move = (x: number, y: number, z: number) => new Matrix4().makeTranslation(x, y, z)
+  add(
+    new Mesh(
+      placedParts([{ geometry: parts.fuselage.nose }, { geometry: parts.fuselage.body }]),
+      parts.skin
+    )
+  )
   if (parts.hump && parts.humpSkin) add(new Mesh(parts.hump, parts.humpSkin))
 
+  const plain: Parameters<typeof paintedParts>[0] = [
+    { geometry: parts.fairing, color: wing.y > 0 ? colours.paint : colours.belly }
+  ]
+  const wings: Parameters<typeof placedParts>[0] = []
+  const fans: Parameters<typeof placedParts>[0] = []
   parts.wings.forEach((geometry, side) => {
     const sign = side === 1 ? 1 : -1
-    const panel = new Group()
-    panel.position.y = wing.y
-    panel.rotation.z = wing.dihedral * sign
-    add(new Mesh(geometry, parts.wingSkin), panel)
+    // The wing's own axes: tilted up by the dihedral, at the wing's height
+    const panel = move(0, wing.y, 0).multiply(new Matrix4().makeRotationZ(wing.dihedral * sign))
+    wings.push({ geometry, place: panel })
     const tip = parts.tips[side]
-    if (tip) add(new Mesh(tip, wing.fold ? parts.wingSkin : accent), panel)
+    if (tip && wing.fold) wings.push({ geometry: tip, place: panel })
+    else if (tip) plain.push({ geometry: tip, color: colours.winglet, place: panel })
     const canoes = parts.canoes[side]
-    if (canoes) add(new Mesh(canoes, parts.wingSkin), panel)
-    aircraft.add(panel)
+    if (canoes) plain.push({ geometry: canoes, color: '#b4b9be', place: panel })
     shape.engines.forEach(([x, z], k) => {
-      const engine = new Group()
-      engine.position.set(x * sign, shape.engineY, z)
+      const place = move(x * sign, shape.engineY, z)
       const { turbofan, turboprop } = parts
-      if (turbofan && parts.fanSkin) {
-        add(new Mesh(turbofan.cowl, cowl), engine)
-        add(new Mesh(turbofan.lip, METAL), engine)
-        add(new Mesh(turbofan.fan, parts.fanSkin), engine)
-        add(new Mesh(turbofan.core, DARK), engine)
-        add(new Mesh(parts.pylons[k], paint), engine)
+      if (turbofan) {
+        plain.push(
+          { geometry: turbofan.cowl, color: colours.cowl, place },
+          { geometry: turbofan.lip, color: METAL, place },
+          { geometry: turbofan.core, color: DARK, place },
+          { geometry: parts.pylons[k], color: colours.paint, place }
+        )
+        fans.push({ geometry: turbofan.fan, place })
       }
       if (turboprop) {
-        add(new Mesh(turboprop.nacelle, cowl), engine)
-        add(new Mesh(turboprop.spinner, paint), engine)
+        plain.push(
+          { geometry: turboprop.nacelle, color: colours.cowl, place },
+          { geometry: turboprop.spinner, color: colours.paint, place }
+        )
       }
-      aircraft.add(engine)
     })
   })
-
-  const stabs = new Group()
-  stabs.position.y = tailplaneHeight(shape)
-  if (shape.tTail) stabs.position.z = parts.finTipZ - parts.stabRootZ
-  for (const geometry of parts.stabs) add(new Mesh(geometry, paint), stabs)
-  aircraft.add(stabs)
+  const stabs = move(0, tailplaneHeight(shape), shape.tTail ? parts.finTipZ - parts.stabRootZ : 0)
+  for (const geometry of parts.stabs) plain.push({ geometry, color: colours.paint, place: stabs })
+  add(new Mesh(placedParts(wings), parts.wingSkin))
+  add(new Mesh(paintedParts(plain), PAINTED))
+  if (fans.length && parts.fanSkin) add(new Mesh(placedParts(fans), parts.fanSkin))
   if (!shape.twinTail) {
     add(new Mesh(parts.fin, parts.finSkin)).position.y = finRoot(shape) * 0.7 + radius * 0.75 * 0.5
   }
 
   // Legs and wheels, hidden once the aircraft has climbed away
-  const gear = new Group()
   const tyre = craft.gearHeight * 0.17
-  const legs = [
+  const legs: [number, number][] = [
     [0, shape.noseZ + (shape.tailZ - shape.noseZ) * 0.13],
     [-radius * 1.9, 1.1],
     [radius * 1.9, 1.1]
   ]
-  for (const [x, z] of legs) {
-    const strut = add(
-      new Mesh(new CylinderGeometry(tyre * 0.22, tyre * 0.22, craft.gearHeight, 8), DARK),
-      gear
+  const gear = add(
+    new Mesh(
+      paintedParts(
+        legs.flatMap(([x, z]) => [
+          {
+            geometry: strutGeometry([x, 0, z], [x, -craft.gearHeight, z], tyre * 0.22),
+            color: METAL
+          },
+          {
+            geometry: wheelGeometry([x, -craft.gearHeight + tyre, z], tyre, tyre * 2),
+            color: DARK
+          }
+        ])
+      ),
+      PAINTED
     )
-    strut.position.set(x, -craft.gearHeight / 2, z)
-    const wheels = add(new Mesh(new CylinderGeometry(tyre, tyre, tyre * 2, 14), DARK), gear)
-    wheels.rotation.z = QUARTER_TURN
-    wheels.position.set(x, -craft.gearHeight + tyre, z)
-  }
-  aircraft.add(gear)
+  )
   return { craft, aircraft, gear }
 }
 
@@ -98,9 +116,11 @@ export function TrafficAircraft() {
     () => [...game.traffic.flying, ...game.traffic.parked].map(buildAirliner),
     []
   )
-  useFrame(() => {
+  useFrame(({ camera }) => {
     for (const { craft, aircraft, gear } of fleet) {
-      aircraft.visible = craft.visible
+      aircraft.visible =
+        craft.visible && craft.position.distanceToSquared(camera.position) < RANGE ** 2
+      if (!aircraft.visible) continue
       aircraft.position.copy(craft.position)
       aircraft.quaternion.copy(craft.orientation)
       gear.visible = !craft.airborne

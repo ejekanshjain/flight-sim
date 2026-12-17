@@ -1,6 +1,8 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  Color,
+  CylinderGeometry,
   LatheGeometry,
   Matrix4,
   Quaternion,
@@ -527,4 +529,57 @@ export function foilPlate(points: Outline, thickness: number) {
     return { x: Math.abs(x), y: 0, z: lead, chord, thick: Math.min(0.3, (thickness * 1.3) / chord) }
   })
   return surfaceGeometry(stations, { side: left ? -1 : 1, caps: 'both' })
+}
+
+const UP = new Vector3(0, 1, 0)
+
+/** Cylinder running from one point to another, for struts and gear legs. */
+export function strutGeometry(
+  from: [number, number, number],
+  to: [number, number, number],
+  radius: number,
+  around = 8
+) {
+  const start = new Vector3(...from)
+  const span = new Vector3(...to).sub(start)
+  const geometry = new CylinderGeometry(radius, radius, span.length(), around)
+  geometry.applyQuaternion(new Quaternion().setFromUnitVectors(UP, span.clone().normalize()))
+  const middle = start.addScaledVector(span, 0.5)
+  return geometry.translate(middle.x, middle.y, middle.z)
+}
+
+/** Disc `wide` metres thick with its axle across the aircraft, centred on `at`. */
+export function wheelGeometry(at: [number, number, number], radius: number, wide: number) {
+  return new CylinderGeometry(radius, radius, wide, 18).rotateZ(Math.PI / 2).translate(...at)
+}
+
+/**
+ * One geometry from many, each painted its own colour and moved into place, for a material
+ * that reads vertex colours. Many small parts then cost one draw between them.
+ */
+export function paintedParts(
+  parts: { geometry: BufferGeometry; color: string; place?: Matrix4 }[]
+) {
+  return mergeGeometries(
+    parts.map(({ geometry, color, place }) => {
+      const flat = geometry.index ? geometry.toNonIndexed() : geometry.clone()
+      if (place) flat.applyMatrix4(place)
+      if (!flat.getAttribute('normal')) flat.computeVertexNormals()
+      for (const name of Object.keys(flat.attributes)) {
+        if (name !== 'position' && name !== 'normal') flat.deleteAttribute(name)
+      }
+      const { r, g, b } = new Color(color)
+      const colors = new Float32Array(flat.getAttribute('position').count * 3)
+      for (let i = 0; i < colors.length; i += 3) colors.set([r, g, b], i)
+      flat.setAttribute('color', new BufferAttribute(colors, 3))
+      return flat
+    })
+  )
+}
+
+/** One geometry from many that share a material, each moved into place first. */
+export function placedParts(parts: { geometry: BufferGeometry; place?: Matrix4 }[]) {
+  return mergeGeometries(
+    parts.map(({ geometry, place }) => (place ? geometry.clone().applyMatrix4(place) : geometry))
+  )
 }

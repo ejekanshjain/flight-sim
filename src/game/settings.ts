@@ -55,6 +55,31 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Graphic
 
 export type ControlsChoice = 'auto' | 'keyboard' | 'ps5' | 'xbox'
 
+/**
+ * How often the game draws: `capped` keeps near 60 frames a second on screens faster than
+ * 100 Hz, so they do not run the computer hot; `thirty` draws at most 30, which runs cooler
+ * still and suits slower computers; `unlimited` draws on every refresh.
+ */
+export type FrameCap = 'capped' | 'thirty' | 'unlimited'
+
+const OLD_FRAME_CAPS = new Map<unknown, FrameCap>([
+  [true, 'capped'],
+  [false, 'unlimited']
+])
+
+/**
+ * How many screen refreshes each frame is shown for, on a screen that refreshes `rate`
+ * times a second. It is always a whole number, so frames come in a steady rhythm: an uneven
+ * one, such as 60 frames a second on a 75 Hz screen, shows every fifth frame twice and looks
+ * like a stutter. `capped` draws every refresh up to about 100 Hz and stays near 60 beyond
+ * that. `thirty` never draws more than 30 frames a second, so a 75 Hz screen gets 25.
+ */
+export function refreshesPerFrame(cap: FrameCap, rate: number) {
+  if (cap === 'thirty') return Math.max(1, Math.ceil(rate / 30 - 0.05))
+  if (cap === 'capped') return Math.max(1, Math.floor(rate / 60 + 0.25))
+  return 1
+}
+
 /** Everything the player chooses that the game remembers between visits. */
 export type Settings = {
   wind: 'calm' | 'light' | 'strong'
@@ -65,8 +90,7 @@ export type Settings = {
   map: 'small' | 'large' | 'hidden'
   camera: 'chase' | 'cockpit'
   graphics: Graphics
-  /** Draws at most 60 frames a second, so fast screens do not run the computer hot. */
-  frameCap: boolean
+  frameCap: FrameCap
   /** Which controls help and steps name. Auto follows whether a controller is connected. */
   controls: ControlsChoice
   /** Free flight choices: aircraft id and airport codes. */
@@ -84,7 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   map: 'small',
   camera: 'chase',
   graphics: GRAPHICS_PRESETS.high,
-  frameCap: true,
+  frameCap: 'capped',
   controls: 'auto',
   aircraft: 'c172',
   departure: 'CBI',
@@ -132,7 +156,12 @@ export function loadSettings(): Settings {
       map: oneOf(stored.map, ['small', 'large', 'hidden'], defaults.map),
       camera: oneOf(stored.camera, ['chase', 'cockpit'], defaults.camera),
       graphics: readGraphics(stored.graphics),
-      frameCap: oneOf(stored.frameCap, [true, false], defaults.frameCap),
+      frameCap: oneOf(
+        // Older saves kept the cap as on or off
+        OLD_FRAME_CAPS.get(stored.frameCap) ?? stored.frameCap,
+        ['capped', 'thirty', 'unlimited'],
+        defaults.frameCap
+      ),
       controls: oneOf(stored.controls, ['auto', 'keyboard', 'ps5', 'xbox'], defaults.controls),
       aircraft: typeof stored.aircraft === 'string' ? stored.aircraft : defaults.aircraft,
       departure: typeof stored.departure === 'string' ? stored.departure : defaults.departure,

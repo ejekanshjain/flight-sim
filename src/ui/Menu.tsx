@@ -1020,16 +1020,19 @@ function ReferenceTabs() {
           />
           <Choice
             label="Frame Rate"
-            value={frameCap ? 'capped' : 'unlimited'}
+            value={frameCap}
             options={[
-              ['capped', 'Up to 60'],
+              ['capped', 'Capped'],
+              ['thirty', 'Up to 30'],
               ['unlimited', 'Unlimited']
             ]}
-            onChange={value => game.setFrameCap(value === 'capped')}
+            onChange={game.setFrameCap}
           />
           <p className="text-sm leading-snug opacity-75">
-            Lower settings run faster on older computers. Up to 60 keeps fast screens cooler and
-            quieter. The frame rate shows in the top bar while you fly.
+            Lower settings run faster on older computers. Capped draws every refresh of a screen up
+            to 100 Hz, and every second to fourth refresh of a faster one, which keeps it cooler and
+            quieter. Up to 30 draws at most 30 frames a second, in step with the screen: 30 on a 60
+            Hz screen and 25 on a 75 Hz one. The frame rate shows in the top bar while you fly.
           </p>
         </div>
       )}

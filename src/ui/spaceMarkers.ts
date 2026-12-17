@@ -37,8 +37,10 @@ export function placeMarker(
     return
   }
   point.copy(direction).normalize().multiplyScalar(1000).add(camera.position)
+  // In the camera's own axes, a point behind it has a positive z
+  const behind = point.clone().applyMatrix4(camera.matrixWorldInverse).z > 0
   point.project(camera)
-  if (point.z > 1 || Math.abs(point.x) > 1.2 || Math.abs(point.y) > 1.2) {
+  if (behind || Math.abs(point.x) > 1.2 || Math.abs(point.y) > 1.2) {
     element.style.display = 'none'
     return
   }

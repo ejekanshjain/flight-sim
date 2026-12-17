@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber'
-import { useEffect, useMemo, useRef } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef } from 'react'
 import {
   BufferAttribute,
   BufferGeometry,
@@ -650,6 +650,21 @@ function FuelTruck({ stand }: { stand: FuelStand }) {
   )
 }
 
+// Jet bridges, fuel trucks, and windsocks are smaller than a pixel from further away than
+// this many metres from their airport's middle, so they are not drawn
+const SMALL_THINGS_RANGE = 8000
+
+/** Shows its children only while the camera is within `range` metres of a place on the map. */
+function Near(props: { x: number; z: number; range: number; children: ReactNode }) {
+  const group = useRef<Group>(null)
+  useFrame(({ camera }) => {
+    if (!group.current) return
+    const distance = Math.hypot(camera.position.x - props.x, camera.position.z - props.z)
+    group.current.visible = distance < props.range
+  })
+  return <group ref={group}>{props.children}</group>
+}
+
 // Each flat layer is drawn this share of its distance nearer than the one below, so taxiways
 // sit on the ground, runways on taxiways, and paint on runways, without flickering
 const LAYER = {
@@ -751,20 +766,22 @@ export function Airports() {
           {airport.runways.map(runway => (
             <RunwayNumbers key={runway.heading} runway={runway} y={airport.elevation + 0.14} />
           ))}
-          {airport.kind !== 'airstrip' &&
-            airport.gates.map(stand => (
-              <JetBridge
-                key={`${stand.x} ${stand.z}`}
-                stand={stand}
-                base={airport.elevation}
-                terminal={airport.buildings[0]}
-              />
+          <Near x={airport.x} z={airport.z} range={SMALL_THINGS_RANGE}>
+            {airport.kind !== 'airstrip' &&
+              airport.gates.map(stand => (
+                <JetBridge
+                  key={`${stand.x} ${stand.z}`}
+                  stand={stand}
+                  base={airport.elevation}
+                  terminal={airport.buildings[0]}
+                />
+              ))}
+            <RunwayWindsock airport={airport} />
+            {FUEL_STANDS.filter(stand => stand.airport === airport.code).map(stand => (
+              <FuelTruck key={`${stand.x} ${stand.z}`} stand={stand} />
             ))}
-          <RunwayWindsock airport={airport} />
+          </Near>
         </group>
-      ))}
-      {FUEL_STANDS.map(stand => (
-        <FuelTruck key={`${stand.x} ${stand.z}`} stand={stand} />
       ))}
     </>
   )
