@@ -24,9 +24,40 @@ export const ISLES = [
 
 /** Rectangle on the ground: centre, direction of its long axis in degrees from north, and size. */
 export type Strip = { x: number; z: number; heading: number; length: number; width: number }
-export type Building = Strip & { height: number; kind: 'terminal' | 'hangar' | 'tower' }
-/** Parking spot. Heading is in radians. */
-export type Stand = { x: number; z: number; heading: number }
+export type Point = { x: number; z: number }
+export type Building = Strip & {
+  height: number
+  kind:
+    | 'terminal'
+    | 'hall'
+    | 'hangar'
+    | 'tower'
+    | 'cargo'
+    | 'fire'
+    | 'garage'
+    | 'office'
+    | 'tank'
+    | 'club'
+    | 'shed'
+}
+/** Parking spot. Heading is in radians. The airport map shows `name`. */
+export type Stand = { x: number; z: number; heading: number; name: string }
+/** A taxiway with the name its signs and the airport map show, such as A or A3. */
+export type Taxiway = Strip & { name: string }
+/** Pavement that rounds off a corner where two strips meet: a fan of triangles round its first point. */
+export type Fillet = { points: Point[]; reach: number }
+/**
+ * A sign beside a runway or taxiway, read by aircraft travelling `heading` degrees from
+ * north. Its panels read left to right: a taxiway's own name in yellow on black, the way
+ * to another in black on yellow, a runway ahead in white on red, and thousands of feet of
+ * runway left in white on black. `<` and `>` in a panel's text stand for arrows.
+ */
+export type Sign = Point & {
+  heading: number
+  panels: { text: string; kind: 'location' | 'direction' | 'mandatory' | 'distance' }[]
+}
+/** A car park with `rows` double rows of bays along its length. */
+export type CarPark = Strip & { rows: number }
 
 export type Airport = {
   name: string
@@ -39,21 +70,38 @@ export type Airport = {
   /** The first runway is the main one. */
   runways: Strip[]
   /** The taxiway beside the main runway comes first, then the links, exits, and stubs. */
-  taxiways: Strip[]
+  taxiways: Taxiway[]
+  /** The terminal's apron comes first. */
   aprons: Strip[]
-  /** Asphalt beside the taxiways: holding bays by the runway ends, and turning pads. */
+  /** Asphalt beside the taxiways: holding bays by the runway ends, forecourts, and turning pads. */
   pads: Strip[]
+  fillets: Fillet[]
   /**
    * Where a taxiing aircraft stops short of a runway: a short strip across the taxiway that
    * points at the runway it guards.
    */
   holds: Strip[]
   /** Yellow lines to steer along, each a run of points: from every stand to the runways. */
-  guides: { x: number; z: number }[][]
+  guides: Point[][]
+  /** The terminal comes first. */
   buildings: Building[]
   /** Stands at the terminal for airliners, and on the ramp by the hangars for everything else. */
   gates: Stand[]
   ramps: Stand[]
+  /** Further marked stands: cargo stands, and tie-downs for light aircraft. */
+  spots: Stand[]
+  signs: Sign[]
+  /** The line of the security fence, as a closed loop round everything aircraft use. */
+  boundary: Point[]
+  /** The fence itself as straight pieces. It stops where a building stands on the line. */
+  fence: [Point, Point][]
+  /** The service road inside the fence as a run of points, empty where there is none. */
+  track: Point[]
+  /** Roads and car parks outside the fence. No aircraft taxis on them. */
+  roads: Strip[]
+  carParks: CarPark[]
+  /** Where the road from the city arrives. */
+  kerb: Point
   /** Levelled ground around the terminal, apron, and hangars. */
   grounds: Strip
   /** Everything belonging to the airport lies within this distance of its centre. */
@@ -131,23 +179,103 @@ type AirportPlan = Strip & {
   second?: { heading: number; length: number; width: number; gap: number }
 }
 
-/**
- * Sizes that set out each kind of airport, measured from the main runway's centreline. The
- * apron starts at the far edge of the taxiway, or at `apron.from` where there is none.
- */
-const LAYOUTS = {
+/** A point on an airport: metres along its main runway, and toward its terminal. */
+type Local = [along: number, toward: number]
+/** A rectangle on an airport: its centre, its length along the runway, and its depth. */
+type Plot = [along: number, toward: number, length: number, depth: number]
+
+type Layout = {
+  /** Metres from the runway's centreline to the taxiway beside it, or 0 with none. */
+  taxiway: number
+  /** Width of a taxiway. */
+  lane: number
+  /** The apron starts at the far edge of the taxiway, or at `from` where there is none. */
+  apron: { from: number; to: number; half: number }
+  /** The line aircraft follow along the apron, behind the parked tails. */
+  taxilane: number
+  terminal: { across: number; length: number; depth: number; height: number }
+  gates: { across: number; spacing: number; count: number }
+  hangars: {
+    along: number
+    across: number
+    spacing: number
+    count: number
+    length: number
+    depth: number
+    height: number
+  }
+  ramp: number
+  tower: { along: number; across: number; height: number }
+  buildings: [kind: Building['kind'], ...plot: Plot, height: number][]
+  aprons: Plot[]
+  pads: Plot[]
+  /** Further stands: the start of their names, the way they face, and whether lines lead to them. */
+  spots: { prefix: string; facing: number; led: boolean; at: Local[] }
+  roads: Plot[]
+  carParks: [...plot: Plot, rows: number][]
+  kerb: Local
+  /**
+   * The fence: metres it stands from the centreline on the far side and past each runway
+   * end, and the stretch `from` to `to` along the runway where it steps out to `back` to
+   * take in the buildings. The service road inside it meets pavement at the `track` ends.
+   */
+  fence: {
+    far: number
+    ends: number
+    back: number
+    from: number
+    to: number
+    track: [number, number] | null
+  }
+  /** Depth of the levelled ground on the terminal side. */
+  edge: number
+}
+
+/** Sizes that set out each kind of airport, measured from the main runway's centreline. */
+const LAYOUTS: Record<Airport['kind'], Layout> = {
   international: {
     taxiway: 190,
     lane: 26,
     apron: { from: 203, to: 380, half: 380 },
-    // The line aircraft follow along the apron, behind the parked tails
     taxilane: 251,
     terminal: { across: 425, length: 460, depth: 60, height: 17 },
     gates: { across: 345, spacing: 85, count: 7 },
     hangars: { along: 560, across: 345, spacing: 90, count: 3, length: 70, depth: 55, height: 19 },
     ramp: 250,
-    tower: { along: -330, across: 430, height: 48 },
-    edge: 520
+    tower: { along: -330, across: 432, height: 62 },
+    buildings: [
+      ['hall', 0, 490, 190, 70, 27],
+      ['garage', 300, 497, 90, 56, 15],
+      ['office', -290, 500, 60, 30, 32],
+      ['cargo', -765, 377, 120, 50, 13],
+      ['cargo', -615, 377, 120, 50, 13],
+      ['fire', 437, 268, 40, 26, 9],
+      ['tank', 905, 340, 26, 26, 12],
+      ['tank', 945, 340, 26, 26, 12],
+      ['tank', 925, 378, 26, 26, 12]
+    ],
+    aprons: [[-690, 271.5, 300, 137]],
+    pads: [[437, 229, 34, 52]],
+    spots: {
+      prefix: 'C',
+      facing: 90,
+      led: true,
+      at: [
+        [-765, 290],
+        [-615, 290]
+      ]
+    },
+    roads: [
+      [0, 535, 470, 16],
+      [0, 575, 12, 64]
+    ],
+    carParks: [
+      [-175, 492, 120, 70, 4],
+      [175, 492, 120, 70, 4]
+    ],
+    kerb: [0, 607],
+    fence: { far: 140, ends: 200, back: 404, from: -870, to: 1000, track: [-840, 806] },
+    edge: 620
   },
   regional: {
     taxiway: 120,
@@ -158,25 +286,81 @@ const LAYOUTS = {
     gates: { across: 215, spacing: 80, count: 3 },
     hangars: { along: 270, across: 220, spacing: 60, count: 2, length: 44, depth: 38, height: 12 },
     ramp: 165,
-    tower: { along: -120, across: 275, height: 24 },
-    edge: 340
+    tower: { along: -120, across: 275, height: 28 },
+    buildings: [
+      ['fire', -310, 175, 26, 18, 7],
+      ['shed', 460, 234, 100, 14, 5],
+      ['tank', 548, 190, 10, 10, 6],
+      ['tank', 562, 190, 10, 10, 6]
+    ],
+    aprons: [[460, 172, 120, 86]],
+    pads: [[-310, 147.5, 22, 37]],
+    spots: {
+      prefix: 'T',
+      facing: -90,
+      led: false,
+      at: [
+        [415, 185],
+        [445, 185],
+        [475, 185],
+        [505, 185]
+      ]
+    },
+    roads: [
+      [0, 297, 170, 14],
+      [0, 337, 10, 66]
+    ],
+    carParks: [
+      [-50, 325, 70, 38, 2],
+      [50, 325, 70, 38, 2]
+    ],
+    kerb: [0, 370],
+    fence: { far: 110, ends: 170, back: 262, from: -350, to: 600, track: [-321, 520] },
+    edge: 380
   },
   airstrip: {
     taxiway: 0,
     lane: 12,
-    apron: { from: 55, to: 125, half: 45 },
+    apron: { from: 55, to: 125, half: 70 },
     taxilane: 0,
     terminal: { across: 0, length: 0, depth: 0, height: 0 },
     gates: { across: 92, spacing: 30, count: 1 },
     hangars: { along: 0, across: 132, spacing: 0, count: 1, length: 32, depth: 26, height: 9 },
     ramp: 92,
     tower: { along: 0, across: 0, height: 0 },
-    edge: 200
+    buildings: [
+      ['hangar', 42, 145, 32, 26, 9],
+      ['club', -40, 141, 20, 12, 4.5]
+    ],
+    aprons: [],
+    pads: [],
+    spots: {
+      prefix: 'T',
+      facing: -90,
+      led: false,
+      at: [
+        [-40, 92],
+        [40, 92]
+      ]
+    },
+    roads: [[-40, 197, 6, 28]],
+    carParks: [[-40, 172, 44, 22, 1]],
+    kerb: [-40, 211],
+    fence: { far: 70, ends: 100, back: 150, from: -150, to: 90, track: null },
+    edge: 230
   }
 }
 
-/** A point on an airport: metres along its main runway, and toward its terminal. */
-type Local = [along: number, toward: number]
+/** Two-digit runway number for a heading in degrees, such as 09 or 27. */
+export function runwayNumber(heading: number) {
+  const number = Math.round((((heading % 360) + 360) % 360) / 10) || 36
+  return String(number).padStart(2, '0')
+}
+
+// Metres from the edge of the pavement to a sign, and between a runway's distance signs,
+// which stand every thousand feet
+const SIGN_ASIDE = 7
+const SIGN_SPACING = 304.8
 
 /** Metres from a runway's centreline to where aircraft hold short of it. */
 export const holdDistance = (runway: Strip) => runway.width / 2 + (runway.width > 45 ? 45 : 30)
@@ -188,6 +372,12 @@ const EXIT_AFTER = 2000
 // the taxiway
 const EXIT_TURN = 150
 const EXIT_JOIN = 70
+// The fence stops this close to a building standing on its line, and its pieces are no
+// longer than `FENCE_PIECE`, so it follows the ground
+const FENCE_GAP = 6
+const FENCE_PIECE = 40
+// Metres from the fence to the middle of the service road inside it
+const TRACK_INSET = 12
 
 /**
  * Points along a path through `corners`, with each inner corner rounded off to its radius
@@ -232,11 +422,78 @@ function rounded(corners: Local[], radii: number[]): Local[] {
 }
 
 /**
+ * Pavement that rounds off a corner: a fan of triangles round `corner`, out to an arc of
+ * `radius` that touches the two edges leaving the corner along `first` and `second`.
+ */
+function filletFan(corner: Local, first: Local, second: Local, radius: number): Local[] {
+  const unit = ([along, toward]: Local): Local => {
+    const length = Math.hypot(along, toward)
+    return [along / length, toward / length]
+  }
+  const [u, v] = [unit(first), unit(second)]
+  const angle = Math.acos(Math.min(1, Math.max(-1, u[0] * v[0] + u[1] * v[1])))
+  const run = radius / Math.tan(angle / 2)
+  const middle = unit([u[0] + v[0], u[1] + v[1]])
+  const far = radius / Math.sin(angle / 2)
+  const centre: Local = [corner[0] + middle[0] * far, corner[1] + middle[1] * far]
+  const bearing = (edge: Local) =>
+    Math.atan2(corner[1] + edge[1] * run - centre[1], corner[0] + edge[0] * run - centre[0])
+  const from = bearing(u)
+  // The short way round from one edge to the other
+  const sweep = Math.atan2(Math.sin(bearing(v) - from), Math.cos(bearing(v) - from))
+  const steps = Math.max(2, Math.ceil(Math.abs(sweep) / 0.2))
+  const fan: Local[] = [corner]
+  for (let step = 0; step <= steps; step++) {
+    const turn = from + (sweep * step) / steps
+    fan.push([centre[0] + Math.cos(turn) * radius, centre[1] + Math.sin(turn) * radius])
+  }
+  return fan
+}
+
+/** The convex outline round a set of points, anticlockwise with `toward` drawn upward. */
+function convexHull(points: Local[]): Local[] {
+  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const cross = (o: Local, a: Local, b: Local) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+  const half = (list: Local[]) => {
+    const chain: Local[] = []
+    for (const point of list) {
+      while (
+        chain.length > 1 &&
+        cross(chain[chain.length - 2], chain[chain.length - 1], point) <= 0
+      )
+        chain.pop()
+      chain.push(point)
+    }
+    chain.pop()
+    return chain
+  }
+  return [...half(sorted), ...half(sorted.reverse())]
+}
+
+/** A path moved `inset` metres to its left, with mitred corners. */
+function shifted(path: Local[], inset: number): Local[] {
+  const normal = (from: Local, to: Local): Local => {
+    const length = Math.hypot(to[0] - from[0], to[1] - from[1])
+    return [-(to[1] - from[1]) / length, (to[0] - from[0]) / length]
+  }
+  return path.map((point, i) => {
+    const before = normal(path[Math.max(i - 1, 0)], path[Math.max(i, 1)])
+    const after = normal(path[Math.min(i, path.length - 2)], path[Math.min(i + 1, path.length - 1)])
+    // Along the corner's bisector, far enough to keep the distance from both edges
+    const sum: Local = [before[0] + after[0], before[1] + after[1]]
+    const scale = inset / (1 + before[0] * after[0] + before[1] * after[1])
+    return [point[0] + sum[0] * scale, point[1] + sum[1] * scale]
+  })
+}
+
+/**
  * Sets out an airport around its main runway the way real ones are: a taxiway beside the
- * runway with a link and a holding bay at each end, a middle link, and angled high-speed
- * exits; an apron behind it with a taxi lane and a curved lead-in line to every stand; and
- * hangars with their own apron. An airstrip gets a stub to a small apron and a turning pad
- * at each end of its runway.
+ * runway with links to it along its length, holding bays at its ends, and angled high-speed
+ * exits; an apron behind it with a taxi lane and a curved lead-in line to every stand;
+ * hangars, cargo sheds, and a fire station with their own pavement; roads and car parks
+ * behind the terminal; and a fence round everything aircraft use. An airstrip gets a stub
+ * to a small apron and a turning pad at each end of its runway.
  */
 function layoutAirport(plan: AirportPlan): Airport {
   const layout = LAYOUTS[plan.kind]
@@ -257,6 +514,7 @@ function layoutAirport(plan: AirportPlan): Airport {
     length,
     width
   })
+  const plot = ([along, toward, length, depth]: Plot) => strip(along, toward, length, depth)
   /** Strip running from one point to another. */
   const run = (from: Local, to: Local, width: number): Strip => {
     const [a, b] = [at(from), at(to)]
@@ -268,27 +526,83 @@ function layoutAirport(plan: AirportPlan): Airport {
       width
     }
   }
-  const stand = (along: number, toward: number, facing: number): Stand => ({
+  const stand = (along: number, toward: number, facing: number, name: string): Stand => ({
     ...at([along, toward]),
-    heading: radians(plan.heading + facing * side)
+    heading: radians(plan.heading + facing * side),
+    name
   })
 
   const runways: Strip[] = [
     { x: plan.x, z: plan.z, heading: plan.heading, length: plan.length, width: plan.width }
   ]
-  const taxiways: Strip[] = []
+  const taxiways: Taxiway[] = []
+  // Links and exits by where they leave the runway, to number them along it
+  const exits: { taxiway: Taxiway; along: number; join: number }[] = []
   const pads: Strip[] = []
   const holds: Strip[] = []
   const lines: Local[][] = []
+  const fans: Local[][] = []
   const hold = holdDistance(plan)
   /** A hold line across a taxiway that meets the main runway square on, at `along`. */
   const holdAt = (along: number, toward = 1) =>
     holds.push(run([along, (hold + 2) * toward], [along, (hold - 2) * toward], lane))
-  // Radius of the guide line through a square junction
+  // Radius of the guide line through a square junction, and of the pavement's rounded corners
   const turn = lane * 1.4
+  const corner = lane * 1.1
+
+  /**
+   * A link from the taxiway to the runway at `along`, with its hold line, rounded corners,
+   * and guide lines that curve onto the runway and the taxiway. `end` is -1 or 1 for the
+   * link at that end of the runway, where every curve turns inward.
+   */
+  const link = (along: number, end = 0) => {
+    const taxiway = { ...strip(along, beside / 2, beside + lane, lane, true), name: '' }
+    taxiways.push(taxiway)
+    exits.push({ taxiway, along, join: along })
+    holdAt(along)
+    for (const way of end ? [-end] : [-1, 1]) {
+      const edge = along + (way * lane) / 2
+      fans.push(filletFan([edge, plan.width / 2], [way, 0], [0, 1], corner))
+      // At an end link the holding bay already paves the corner by the taxiway
+      if (!end) fans.push(filletFan([edge, beside - lane / 2], [way, 0], [0, -1], corner))
+      lines.push(
+        rounded(
+          [
+            [along + way * turn * 2, beside],
+            [along, beside],
+            [along, beside / 2]
+          ],
+          [turn]
+        ),
+        rounded(
+          [
+            [along, beside / 2],
+            [along, 0],
+            [along + way * turn * 2, 0]
+          ],
+          [turn]
+        )
+      )
+    }
+  }
+  /** A line from a stand at `along` straight out to the taxiway, curving onto it either way. */
+  const leadOut = (along: number, from: number) => {
+    for (const way of [-1, 1]) {
+      lines.push(
+        rounded(
+          [
+            [along, from],
+            [along, beside],
+            [along + way * turn * 2, beside]
+          ],
+          [turn * 0.8]
+        )
+      )
+    }
+  }
 
   if (beside > 0) {
-    taxiways.push(strip(0, beside, plan.length, lane))
+    taxiways.push({ ...strip(0, beside, plan.length, lane), name: 'A' })
     const ends = half - lane / 2
     lines.push([
       [-ends + turn * 2, beside],
@@ -296,47 +610,15 @@ function layoutAirport(plan: AirportPlan): Airport {
     ])
     for (const end of [-1, 1]) {
       // A link at each end, where departures line up, with a bay to hold or pass in
-      taxiways.push(strip(end * ends, beside / 2, beside + lane, lane, true))
-      const inward = end * (ends - turn * 2)
-      lines.push(
-        rounded(
-          [
-            [inward, beside],
-            [end * ends, beside],
-            [end * ends, 0],
-            [inward, 0]
-          ],
-          [turn, turn]
-        )
-      )
-      holdAt(end * ends)
+      link(end * ends, end)
       const bay = lane * 2.1
       const deep = beside - lane / 2 - hold - 6
       pads.push(strip(end * (ends - lane / 2 - bay / 2), hold + 6 + deep / 2, bay, deep))
     }
-    // The middle link, which runs on into the apron
-    taxiways.push(strip(0, beside / 2, beside + lane, lane, true))
-    holdAt(0)
-    for (const way of [-1, 1]) {
-      lines.push(
-        rounded(
-          [
-            [way * turn * 2, beside],
-            [0, beside],
-            [0, beside / 2]
-          ],
-          [turn]
-        ),
-        rounded(
-          [
-            [0, beside / 2],
-            [0, 0],
-            [way * turn * 2, 0]
-          ],
-          [turn]
-        )
-      )
-    }
+    // The middle link runs on into the apron. One more each side shortens the taxi after a
+    // long landing roll and lets light aircraft depart from part way down the runway.
+    const between = plan.kind === 'international' ? half - 500 : half / 2
+    for (const along of [-between, 0, between]) link(along)
     if (plan.kind === 'international') {
       // One high-speed exit for each landing direction, angled the way the landing rolls
       for (const way of [-1, 1]) {
@@ -346,7 +628,9 @@ function layoutAirport(plan: AirportPlan): Airport {
           exit + (way * toward) / Math.tan(EXIT_ANGLE),
           toward
         ]
-        taxiways.push(run([exit, 0], [join, beside], lane))
+        const taxiway = { ...run([exit, 0], [join, beside], lane), name: '' }
+        taxiways.push(taxiway)
+        exits.push({ taxiway, along: exit, join })
         lines.push(
           rounded(
             [
@@ -359,8 +643,32 @@ function layoutAirport(plan: AirportPlan): Airport {
           )
         )
         holds.push(run(along(hold + 2), along(hold - 2), lane))
+        // The exit's own direction, and where each of its edges meets an edge it joins
+        const ahead: Local = [way * Math.cos(EXIT_ANGLE), Math.sin(EXIT_ANGLE)]
+        const meets = (toward: number, front: number): Local => {
+          const [middle] = along(toward)
+          return [middle + (front * way * lane) / 2 / Math.sin(EXIT_ANGLE), toward]
+        }
+        for (const front of [-1, 1]) {
+          // A sharp corner gets a long, gentle fill, and a blunt one a short fill
+          const radius = (toward: number) => (front * toward > 0 ? 20 : 50)
+          fans.push(
+            filletFan(meets(plan.width / 2, front), [front * way, 0], ahead, radius(1)),
+            filletFan(
+              meets(beside - lane / 2, front),
+              [front * way, 0],
+              [-ahead[0], -ahead[1]],
+              radius(-1)
+            )
+          )
+        }
       }
     }
+    // Number the links along the runway, as their signs do
+    exits.sort((a, b) => a.along - b.along)
+    exits.forEach((exit, i) => {
+      exit.taxiway.name = `A${i + 1}`
+    })
   }
 
   const second = plan.second
@@ -376,8 +684,11 @@ function layoutAirport(plan: AirportPlan): Airport {
       width: second.width
     })
     const reach = second.gap + 20
-    taxiways.push(strip(0, -reach / 2, reach, lane, true))
+    taxiways.push({ ...strip(0, -reach / 2, reach, lane, true), name: 'B' })
     holdAt(0, -1)
+    for (const way of [-1, 1]) {
+      fans.push(filletFan([(way * lane) / 2, -plan.width / 2], [way, 0], [0, -1], corner))
+    }
     const turning = radians(second.heading)
     lines.push(
       rounded(
@@ -400,14 +711,19 @@ function layoutAirport(plan: AirportPlan): Airport {
   }
 
   const { apron } = layout
-  const aprons = [strip(0, (apron.from + apron.to) / 2, apron.half * 2, apron.to - apron.from)]
+  const aprons = [
+    strip(0, (apron.from + apron.to) / 2, apron.half * 2, apron.to - apron.from),
+    ...layout.aprons.map(plot)
+  ]
+  pads.push(...layout.pads.map(plot))
   const buildings: Building[] = []
   const gates: Stand[] = []
   const ramps: Stand[] = []
   const gateAlong = (i: number) => (i - (layout.gates.count - 1) / 2) * layout.gates.spacing
   for (let i = 0; i < layout.gates.count; i++) {
     // Airliners park nose-in at the terminal and push back to leave
-    gates.push(stand(gateAlong(i), layout.gates.across, plan.kind === 'airstrip' ? -90 : 90))
+    const facing = plan.kind === 'airstrip' ? -90 : 90
+    gates.push(stand(gateAlong(i), layout.gates.across, facing, String(i + 1)))
   }
   if (beside > 0) {
     const { taxilane } = layout
@@ -455,9 +771,10 @@ function layoutAirport(plan: AirportPlan): Airport {
     }
   } else {
     // An airstrip: a stub from the runway to the apron, and room to turn round at each end
-    taxiways.push(strip(0, apron.from / 2, apron.from, lane, true))
+    taxiways.push({ ...strip(0, apron.from / 2, apron.from, lane, true), name: 'A' })
     holdAt(0)
     for (const way of [-1, 1]) {
+      fans.push(filletFan([(way * lane) / 2, plan.width / 2], [way, 0], [0, 1], corner))
       lines.push(
         rounded(
           [
@@ -498,20 +815,139 @@ function layoutAirport(plan: AirportPlan): Airport {
       kind: 'hangar'
     })
     // Light aircraft and fighters park in front of the hangars, pointing at the taxiway
-    ramps.push(stand(along, layout.ramp, -90))
-    if (beside === 0) continue
-    // Each rolls straight out and curves onto the taxiway either way
+    ramps.push(stand(along, layout.ramp, -90, `H${i + 1}`))
+    if (beside > 0) leadOut(along, layout.ramp)
+  }
+  for (const [kind, along, toward, length, depth, height] of layout.buildings) {
+    buildings.push({ ...strip(along, toward, length, depth), height, kind })
+  }
+  const spots = layout.spots.at.map(([along, toward], i) => {
+    if (layout.spots.led) leadOut(along, toward)
+    return stand(along, toward, layout.spots.facing, `${layout.spots.prefix}${i + 1}`)
+  })
+
+  // The fence runs round the runways, in close beside the taxiway, and out round the buildings
+  const { far, ends, back, from, to, track } = layout.fence
+  const near = (beside > 0 ? beside + lane / 2 : plan.width / 2) + 45
+  const reach = half + ends
+  const field: Local[] = [
+    [-reach, near],
+    [-reach, -far],
+    [reach, -far],
+    [reach, near]
+  ]
+  for (const runway of runways.slice(1)) {
+    for (const end of [-1, 1]) {
+      for (const aside of [-1, 1]) {
+        const spot = fromStrip(runway, end * (runway.length / 2 + ends), aside * far)
+        const local = toStrip(plan, spot.x, spot.z)
+        field.push([local.along, local.across * side])
+      }
+    }
+  }
+  // Round the runways from the terminal side's low end to its high end, the far way
+  const hull = convexHull(field)
+  const first = hull.findIndex(point => point[0] === -reach && point[1] === near)
+  const round = [...hull.slice(first), ...hull.slice(0, first)]
+  const outline: Local[] = [...round, [to, near], [to, back], [from, back], [from, near]]
+  const boundary = outline.map(at)
+  const fence: [Point, Point][] = []
+  boundary.forEach((start, i) => {
+    const end = boundary[(i + 1) % boundary.length]
+    const length = Math.hypot(end.x - start.x, end.z - start.z)
+    const spot = (metres: number) => ({
+      x: start.x + ((end.x - start.x) * metres) / length,
+      z: start.z + ((end.z - start.z) * metres) / length
+    })
+    // Walk the edge a metre at a time, and fence every stretch that is clear of buildings
+    let open: number | null = null
+    for (let metres = 0; metres <= length + 1; metres++) {
+      const here = spot(Math.min(metres, length))
+      const clear =
+        metres <= length &&
+        buildings.every(building => outside(building, here.x, here.z) > FENCE_GAP)
+      if (clear && open === null) open = metres
+      if (clear || open === null) continue
+      for (let piece = open; piece < metres - 1; piece += FENCE_PIECE) {
+        fence.push([spot(piece), spot(Math.min(piece + FENCE_PIECE, metres - 1))])
+      }
+      open = null
+    }
+  })
+  // The service road follows the fence round the field, and ends where it meets pavement
+  const road = track
+    ? shifted([[to, near], ...[...round].reverse(), [from, near]], -TRACK_INSET)
+    : []
+  if (track) {
+    road[0][0] = track[1]
+    road[road.length - 1][0] = track[0]
+  }
+
+  // Signs stand in the grass on the left of the aircraft that read them, or on the right
+  // where the left is paved
+  const signs: Sign[] = []
+  const paved = ({ x, z }: Point) =>
+    [runways, taxiways, aprons, pads].some(group => group.some(strip => outside(strip, x, z) < 3))
+  /** Puts a sign `aside` metres from the path of aircraft passing `spot` on `heading`. */
+  const sign = (spot: Point, heading: number, aside: number, panels: Sign['panels']) => {
+    const path = { ...spot, heading, length: 0, width: 0 }
+    const left = fromStrip(path, 0, -aside)
+    const right = fromStrip(path, 0, aside)
+    if (!paved(left)) signs.push({ ...left, heading, panels })
+    // The taxiway's own name stays on the side away from the pavement
+    else if (!paved(right)) signs.push({ ...right, heading, panels: [...panels].reverse() })
+  }
+  for (const line of holds) {
+    // Where a taxiway meets a runway: its name, and the runway's two ends the way they lie
+    const taxiway = taxiways.find(candidate => outside(candidate, line.x, line.z) === 0)
+    const runway = runways.reduce((nearest, candidate) =>
+      outside(candidate, line.x, line.z) < outside(nearest, line.x, line.z) ? candidate : nearest
+    )
+    if (!taxiway) continue
+    const low = fromStrip(runway, -runway.length / 2, 0)
+    const lowOnLeft = toStrip(line, low.x, low.z).across < 0
+    const ends = [runwayNumber(runway.heading), runwayNumber(runway.heading + 180)]
+    sign(fromStrip(line, -5, 0), line.heading, line.width / 2 + SIGN_ASIDE, [
+      { text: taxiway.name, kind: 'location' },
+      { text: (lowOnLeft ? ends : ends.reverse()).join('-'), kind: 'mandatory' }
+    ])
+  }
+  for (const exit of exits) {
+    // Along the taxiway, a sign before each link points the way to it
     for (const way of [-1, 1]) {
-      lines.push(
-        rounded(
-          [
-            [along, layout.ramp],
-            [along, beside],
-            [along + way * turn * 2, beside]
-          ],
-          [turn * 0.8]
-        )
-      )
+      const before = exit.join - way * 60
+      if (Math.abs(before) > half - lane) continue
+      const onLeft = way * side > 0
+      const name = exit.taxiway.name
+      sign(at([before, beside]), plan.heading + (way > 0 ? 0 : 180), lane / 2 + SIGN_ASIDE, [
+        { text: onLeft ? `< ${name}` : 'A', kind: onLeft ? 'direction' : 'location' },
+        { text: onLeft ? 'A' : `${name} >`, kind: onLeft ? 'location' : 'direction' }
+      ])
+    }
+    // On a square link, a sign before the taxiway shows which ways it runs
+    if (exit.join !== exit.along) continue
+    const inward = Math.abs(exit.along) > half - lane * 2 ? -Math.sign(exit.along) : 0
+    const arrows = inward === 0 ? '< A >' : inward * side < 0 ? 'A >' : '< A'
+    sign(
+      at([exit.along, beside - lane / 2 - 30]),
+      plan.heading + 90 * side,
+      lane / 2 + SIGN_ASIDE,
+      [
+        { text: exit.taxiway.name, kind: 'location' },
+        { text: arrows, kind: 'direction' }
+      ]
+    )
+  }
+  for (const runway of runways) {
+    // Beside the longer runways, thousands of feet left to the far end, for each direction
+    if (runway.length < 1500) continue
+    for (const way of [-1, 1]) {
+      for (let left = 1; left * SIGN_SPACING < runway.length - 250; left++) {
+        const spot = fromStrip(runway, way * (runway.length / 2 - left * SIGN_SPACING), 0)
+        sign(spot, runway.heading + (way > 0 ? 0 : 180), runway.width / 2 + 18, [
+          { text: String(left), kind: 'distance' }
+        ])
+      }
     }
   }
 
@@ -529,17 +965,30 @@ function layoutAirport(plan: AirportPlan): Airport {
     taxiways,
     aprons,
     pads,
+    fillets: fans.map(fan => {
+      const points = fan.map(at)
+      const reach = Math.max(
+        ...points.map(point => Math.hypot(point.x - points[0].x, point.z - points[0].z))
+      )
+      return { points, reach }
+    }),
     holds,
     guides: lines.map(line => line.map(at)),
     buildings,
     gates,
     ramps,
-    grounds: strip(
-      hangars.along / 2,
-      (layout.edge - 80) / 2,
-      plan.length * 0.5 + hangars.along + 300,
-      layout.edge + 80
-    ),
+    spots,
+    signs,
+    boundary,
+    fence,
+    track: road.map(at),
+    roads: layout.roads.map(plot),
+    carParks: layout.carParks.map(([along, toward, length, depth, rows]) => ({
+      ...strip(along, toward, length, depth),
+      rows
+    })),
+    kerb: at(layout.kerb),
+    grounds: strip((from + to) / 2, layout.edge / 2, to - from + 80, layout.edge),
     reach: Math.max(...farthest) + 900
   }
 }
@@ -770,10 +1219,40 @@ function rangeBlend(x: number, z: number) {
   return 1 - smoothstep(RANGE.radius, RANGE.radius + 450, Math.hypot(x - RANGE.x, z - RANGE.z))
 }
 
+/** Distance in metres from a point to a closed loop of points, 0 inside it. */
+function outsideLoop(loop: Point[], x: number, z: number) {
+  let inside = false
+  let nearest = Number.POSITIVE_INFINITY
+  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+    const [a, b] = [loop[i], loop[j]]
+    const dx = b.x - a.x
+    const dz = b.z - a.z
+    if (a.z > z !== b.z > z && x < a.x + (dx * (z - a.z)) / dz) inside = !inside
+    const share = Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)))
+    nearest = Math.min(nearest, Math.hypot(x - a.x - dx * share, z - a.z - dz * share))
+  }
+  return inside ? 0 : nearest
+}
+
+/** True inside a fan of triangles round its first point. */
+function insideFan(points: Point[], x: number, z: number) {
+  const [hub] = points
+  const side = (a: Point, b: Point) => (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x)
+  for (let i = 1; i < points.length - 1; i++) {
+    const [a, b, c] = [
+      side(hub, points[i]),
+      side(points[i], points[i + 1]),
+      side(points[i + 1], hub)
+    ]
+    if ((a >= 0 && b >= 0 && c >= 0) || (a <= 0 && b <= 0 && c <= 0)) return true
+  }
+  return false
+}
+
 /** 1 on ground that an airport levels, fading to 0 over the surrounding 450 m. */
 function airportBlend(airport: Airport, x: number, z: number) {
   if (Math.hypot(x - airport.x, z - airport.z) > airport.reach + 600) return 0
-  let nearest = outside(airport.grounds, x, z) - 60
+  let nearest = Math.min(outside(airport.grounds, x, z), outsideLoop(airport.boundary, x, z)) - 60
   for (const runway of airport.runways) {
     const { along, across } = toStrip(runway, x, z)
     nearest = Math.min(
@@ -860,6 +1339,11 @@ export function isPaved(x: number, z: number) {
     if (Math.hypot(x - airport.x, z - airport.z) > airport.reach) continue
     for (const group of [airport.runways, airport.taxiways, airport.aprons, airport.pads]) {
       for (const strip of group) if (outside(strip, x, z) === 0) return true
+    }
+    for (const fillet of airport.fillets) {
+      const [hub] = fillet.points
+      if (Math.abs(x - hub.x) > fillet.reach || Math.abs(z - hub.z) > fillet.reach) continue
+      if (insideFan(fillet.points, x, z)) return true
     }
   }
   return false
@@ -1272,6 +1756,7 @@ export function isClearZone(x: number, z: number) {
   for (const airport of AIRPORTS) {
     if (Math.hypot(x - airport.x, z - airport.z) > airport.reach + 1200) continue
     if (outside(airport.grounds, x, z) < 80) return true
+    if (outsideLoop(airport.boundary, x, z) < 25) return true
     for (const runway of airport.runways) {
       const { along, across } = toStrip(runway, x, z)
       const overrun = Math.abs(along) - runway.length / 2

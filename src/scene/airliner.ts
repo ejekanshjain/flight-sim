@@ -881,6 +881,38 @@ function fanTexture() {
   return fanSkin
 }
 
+let fanBlur: CanvasTexture | null = null
+
+/**
+ * Paints a fan turning too fast to see its blades: a dark disc with soft rings of shine and
+ * the faint ghosts of its blades.
+ */
+function fanBlurTexture() {
+  if (fanBlur) return fanBlur
+  const { canvas, ctx } = paintCanvas(256, 256)
+  const shade = ctx.createRadialGradient(128, 128, 28, 128, 128, 128)
+  shade.addColorStop(0, '#08090a')
+  shade.addColorStop(0.45, '#23272c')
+  shade.addColorStop(0.62, '#15181b')
+  shade.addColorStop(0.86, '#2b3036')
+  shade.addColorStop(1, '#0c0d0f')
+  ctx.fillStyle = shade
+  ctx.fillRect(0, 0, 256, 256)
+  ctx.translate(128, 128)
+  ctx.fillStyle = 'rgb(170 180 192 / 0.3)'
+  for (let ghost = 0; ghost < FAN_BLADES; ghost++) {
+    ctx.rotate((Math.PI * 2) / FAN_BLADES)
+    ctx.beginPath()
+    ctx.moveTo(30, 0)
+    ctx.lineTo(128, -10)
+    ctx.lineTo(128, 14)
+    ctx.closePath()
+    ctx.fill()
+  }
+  fanBlur = skinTexture(canvas)
+  return fanBlur
+}
+
 /** The wing's outline and shape at any distance out, in the tilted wing's own axes. */
 export function wingForm(shape: AirlinerShape) {
   const { wing, radius } = shape
@@ -1129,10 +1161,77 @@ function wingParts(shape: AirlinerShape) {
   }
 }
 
+// Blades on a turbofan's fan
+const FAN_BLADES = 18
+
+/**
+ * A fan's blades as one piece round the engine's axis: wide, swept, and twisted from
+ * nearly fore and aft at the root to nearly flat at the tip. They turn anticlockwise seen
+ * from ahead.
+ */
+function fanBlades(radius: number) {
+  const stations: SurfaceStation[] = [0.3, 0.45, 0.62, 0.8, 0.93, 1].map(share => ({
+    x: 0,
+    y: radius * share,
+    z: -radius * (0.14 + 0.05 * share),
+    chord: radius * (0.2 + 0.12 * Math.sin(share * 2.4)),
+    thick: lerp(0.1, 0.035, share),
+    twist: lerp(0.45, 1.1, share)
+  }))
+  const blade = surfaceGeometry(stations, { side: -1, pivot: 0.5, caps: 'tip' })
+  return mergeGeometries(
+    Array.from({ length: FAN_BLADES }, (_, i) =>
+      blade.clone().rotateZ((i / FAN_BLADES) * Math.PI * 2)
+    )
+  )
+}
+
+/** The white swirl painted on a spinner, a strip winding round it from near the tip to the base. */
+function swirlGeometry(profile: [radius: number, z: number][]) {
+  const first = profile[0][1]
+  const last = profile[profile.length - 1][1]
+  const radiusAt = (z: number) => {
+    const next = Math.max(
+      1,
+      profile.findIndex(([, at]) => at >= z)
+    )
+    const [[r0, z0], [r1, z1]] = [profile[next - 1], profile[next]]
+    return lerp(r0, r1, (z - z0) / (z1 - z0))
+  }
+  const positions: number[] = []
+  const index: number[] = []
+  const steps = 12
+  for (let step = 0; step <= steps; step++) {
+    const share = lerp(0.3, 0.96, step / steps)
+    const z = lerp(first, last, share)
+    // Proud of the spinner's skin by a few millimetres, so the two never flicker
+    const radius = radiusAt(z) * 1.02 + 0.004
+    for (const edge of [-0.3, 0.3]) {
+      const angle = share * 3.8 + edge
+      positions.push(Math.cos(angle) * radius, Math.sin(angle) * radius, z - 0.004)
+    }
+    if (step > 0) {
+      const corner = step * 2
+      index.push(corner - 2, corner - 1, corner, corner - 1, corner + 1, corner)
+    }
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
+  geometry.setIndex(index)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
 /** A turbofan in its nacelle, the intake at z = 0: each piece takes its own paint. */
 function turbofanParts(radius: number, length: number) {
   const r = radius
   const l = length
+  const spinner: [radius: number, z: number][] = [
+    [0.001, 0.085 * l],
+    [0.1 * r, 0.11 * l],
+    [0.2 * r, 0.155 * l],
+    [0.26 * r, 0.2 * l]
+  ]
   return {
     cowl: latheGeometry([
       [0.905 * r, 0.035 * l],
@@ -1152,20 +1251,20 @@ function turbofanParts(radius: number, length: number) {
       [0.905 * r, 0.035 * l]
     ]),
     duct: latheGeometry([
+      [0.78 * r, 0.2 * l + 0.36 * r],
       [0.78 * r, 0.2 * l],
       [0.79 * r, 0.1 * l],
       [0.8 * r, 0.045 * l]
     ]),
+    // A fan painted on a disc, for aircraft seen only from afar
     fan: new CircleGeometry(0.78 * r, 28).rotateY(Math.PI).translate(0, 0, 0.2 * l),
-    spinner: latheGeometry(
-      [
-        [0.001, 0.085 * l],
-        [0.1 * r, 0.11 * l],
-        [0.2 * r, 0.155 * l],
-        [0.26 * r, 0.2 * l]
-      ],
-      16
-    ),
+    // The player's own fan: blades that turn in front of the fixed vanes behind them, and
+    // a disc that stands in for the blades once they turn too fast to see
+    blades: fanBlades(0.775 * r).translate(0, 0, 0.2 * l + 0.12 * r),
+    vanes: new CircleGeometry(0.78 * r, 28).rotateY(Math.PI).translate(0, 0, 0.2 * l + 0.34 * r),
+    blur: new CircleGeometry(0.775 * r, 32).rotateY(Math.PI).translate(0, 0, 0.2 * l - 0.05 * r),
+    swirl: swirlGeometry(spinner),
+    spinner: latheGeometry(spinner, 16),
     // The hot end: the back of the fan duct, the core cowl, its nozzle, and the plug
     core: mergeGeometries([
       latheGeometry([
@@ -1394,6 +1493,7 @@ export function airlinerParts(shape: AirlinerShape, sharp = true) {
     stabTip,
     turbofan: shape.props ? null : turbofanParts(shape.engineRadius, shape.engineLength),
     fanSkin: shape.props ? null : new MeshStandardMaterial({ map: fanTexture(), roughness: 0.5 }),
+    fanBlur: shape.props ? null : fanBlurTexture(),
     turboprop: shape.props
       ? turbopropParts(
           shape,

@@ -1,6 +1,7 @@
 import {
   BoxGeometry,
   type BufferGeometry,
+  CircleGeometry,
   Color,
   CylinderGeometry,
   Matrix4,
@@ -11,7 +12,8 @@ import {
   AIRPORTS,
   type Airport,
   type Building,
-  outside,
+  type CarPark,
+  fromStrip,
   type Strip,
   toStrip
 } from '../world/island'
@@ -79,46 +81,63 @@ function airside(building: Strip, airport: Airport) {
   return Math.sign(toStrip(building, runway.x, runway.z).across) || 1
 }
 
-/**
- * The paved forecourt and car park behind a terminal, as a strip beside it, or null where
- * the levelled ground behind the terminal is too narrow. The pavement only dresses the
- * scene: no aircraft taxis here.
- */
-export function carPark(airport: Airport): (Strip & { rows: number }) | null {
-  const terminal = airport.buildings.find(building => building.kind === 'terminal')
-  if (!terminal) return null
-  const air = airside(terminal, airport)
-  const angle = (terminal.heading * Math.PI) / 180
-  for (const rows of [3, 2, 1]) {
-    const width = FORECOURT + rows * ROW
-    const across = -air * (terminal.width / 2 + width / 2 + 1)
-    const length = terminal.length * 0.8
-    const strip = {
-      x: terminal.x + across * Math.cos(angle),
-      z: terminal.z + across * Math.sin(angle),
-      heading: terminal.heading,
-      length,
-      width,
-      rows
-    }
-    // The far edge must still stand on the airport's level ground
-    const edge = -air * (terminal.width / 2 + width + 6)
-    const level = [-0.5, 0, 0.5].every(share => {
-      const x = terminal.x + edge * Math.cos(angle) + share * length * Math.sin(angle)
-      const z = terminal.z + edge * Math.sin(angle) - share * length * Math.cos(angle)
-      return outside(airport.grounds, x, z) === 0
-    })
-    if (level) return strip
-  }
-  return null
-}
-
-/** Metres from the terminal wall to the first row of cars, for the road past the doors. */
-export const FORECOURT = 13
 /** Depth of one double row of parking bays with its lane. */
 export const ROW = 16
 /** Width of one parking bay. */
 export const BAY = 2.6
+// Metres of lane between a car park's edge and its first and last rows
+const PARK_EDGE = 3
+
+/** Where the line between each double row of bays runs, in metres across a car park. */
+export function parkRows(park: CarPark) {
+  return Array.from(
+    { length: park.rows },
+    (_, row) => -park.width / 2 + PARK_EDGE + ROW * (row + 0.5)
+  )
+}
+
+/** Height in metres of the floodlight masts on each kind of airport's aprons. */
+const MAST_HEIGHT = { international: 24, regional: 16, airstrip: 8 }
+
+/** Floodlight masts along the edge of each apron that faces away from the runway. */
+export function apronMasts(airport: Airport) {
+  const runway = airport.runways[0]
+  const height = MAST_HEIGHT[airport.kind]
+  return airport.aprons.flatMap(apron => {
+    const away = -Math.sign(toStrip(apron, runway.x, runway.z).across) || 1
+    const masts = Math.max(2, Math.round(apron.length / 110))
+    return Array.from({ length: masts }, (_, mast) => {
+      const along = ((mast + 0.5) / masts - 0.5) * apron.length
+      return { ...fromStrip(apron, along, away * (apron.width / 2 + 2)), height }
+    })
+  })
+}
+
+/** A roof of two sloping panels over a building `w` across and `l` long, its eaves at `y`. */
+function pitchedRoof(color: string, w: number, l: number, y: number, rise: number) {
+  const slope = Math.atan2(rise, w / 2)
+  const panel = Math.hypot(w / 2, rise) + 0.6
+  return [-1, 1].map(side =>
+    painted(
+      new BoxGeometry(panel, 0.25, l + 1)
+        .rotateZ(-side * slope)
+        .translate((side * w) / 4, y + rise / 2, 0),
+      color
+    )
+  )
+}
+
+/**
+ * A barrel roof: half a cylinder flattened to `rise`, its eaves at `y`. The ridge runs
+ * along the building's length when `lengthwise`, and across it otherwise.
+ */
+function barrelRoof(color: string, span: number, run: number, y: number, rise: number) {
+  const arch = new CylinderGeometry(span / 2, span / 2, run, 24, 1, false, 0, Math.PI)
+    .scale(rise / (span / 2), 1, 1)
+    .rotateZ(Math.PI / 2)
+  return (lengthwise: boolean) =>
+    painted((lengthwise ? arch.rotateY(Math.PI / 2) : arch).translate(0, y, 0), color)
+}
 
 function terminalParts(building: Building, airport: Airport, random: () => number): Parts {
   const { width: w, length: l, height: h } = building
@@ -128,10 +147,10 @@ function terminalParts(building: Building, airport: Airport, random: () => numbe
     block(CONCRETE, w, h - 1, l, 0, 0, 0),
     // A pale fascia around the roof, which overhangs the walls on every side
     block(TRIM, w + 9, 0.9, l + 9, 0, h - 1, 0),
-    block(ROOF, w + 7, 0.25, l + 7, 0, h - 0.1, 0),
-    // Canopy over the doors on the landside
-    block(TRIM, 9, 0.5, l * 0.5, -air * (w / 2 + 4.5), 5.2, 0)
+    block(ROOF, w + 7, 0.25, l + 7, 0, h - 0.1, 0)
   ]
+  // Canopy over the doors on the landside, where no hall stands behind the terminal
+  if (!grand) solid.push(block(TRIM, 9, 0.5, l * 0.5, -air * (w / 2 + 4.5), 5.2, 0))
   const glass = [
     // The departure hall looks out over the apron through a wall of glass
     glassBlock(0.3, h - 3.7, l - 10, air * (w / 2 + 0.05), 1.5, 0),
@@ -156,6 +175,187 @@ function terminalParts(building: Building, airport: Airport, random: () => numbe
     glass.push(glassBlock(3, 0.4, l * 0.26, -air * w * 0.24, h, end * l * 0.31))
   }
   return { solid, glass }
+}
+
+/** The check-in hall behind a large terminal: glass walls under one long barrel roof. */
+function hallParts(building: Building, airport: Airport): Parts {
+  const { width: w, length: l, height: h } = building
+  const air = airside(building, airport)
+  const eaves = h * 0.55
+  const solid = [
+    block(CONCRETE, w, 1.2, l, 0, 0, 0),
+    barrelRoof('#c7ced4', w + 6, l + 10, eaves, h - eaves)(true),
+    // Canopy over the kerb where cars and buses set down
+    block(TRIM, 14, 0.5, l * 0.9, -air * (w / 2 + 7), 6, 0)
+  ]
+  for (let z = -l * 0.42; z <= l * 0.42; z += l * 0.14) {
+    solid.push(block(STEEL, 0.5, 6, 0.5, -air * (w / 2 + 13), 0, z))
+    // Ribs across the roof, which show as bands from above
+    solid.push(block(TRIM, w + 6.4, 0.5, 1.2, 0, eaves - 0.5, z))
+  }
+  const glass = [
+    glassBlock(0.3, eaves - 1.2, l - 2, -air * (w / 2 + 0.05), 1.2, 0),
+    glassBlock(0.3, eaves - 1.2, l - 2, air * (w / 2 + 0.05), 1.2, 0)
+  ]
+  for (const end of [-1, 1]) {
+    glass.push(glassBlock(w - 2, eaves - 1.2, 0.3, 0, 1.2, end * (l / 2 + 0.05)))
+    // The glazed gable under the arch of the roof
+    const gable = new CircleGeometry(w / 2, 24, 0, Math.PI).scale(1, (h - eaves - 0.6) / (w / 2), 1)
+    const uv = gable.getAttribute('uv')
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w, uv.getY(i) * w)
+    if (end < 0) gable.rotateY(Math.PI)
+    glass.push(painted(gable.translate(0, eaves, end * (l / 2 + 0.1)), '#ffffff'))
+  }
+  return { solid, glass }
+}
+
+/** A multi-storey car park: open decks between slabs, a ramp drum, and cars on the roof. */
+function garageParts(building: Building, random: () => number): Parts {
+  const { width: w, length: l, height: h } = building
+  const floors = Math.max(2, Math.round(h / 3))
+  const storey = h / floors
+  const solid = [block('#2a2d30', w - 1.5, h - 0.4, l - 1.5, 0, 0, 0)]
+  for (let floor = 0; floor <= floors; floor++) {
+    solid.push(block(CONCRETE, w, 1.1, l, 0, floor * storey - (floor ? 0.2 : 0), 0))
+  }
+  for (let z = -l / 2 + 0.4; z <= l / 2; z += (l - 0.8) / 8) {
+    for (const side of [-1, 1]) solid.push(block(TRIM, 0.8, h, 0.8, (side * (w - 0.8)) / 2, 0, z))
+  }
+  solid.push(drum(CONCRETE, 8, 8, h + 2.5, 0, 14, 0, l / 2 + 7))
+  for (let x = -w / 2 + 5; x < w / 2 - 4; x += 12) {
+    for (let z = -l / 2 + 4; z < l / 2 - 4; z += BAY) {
+      if (random() > 0.45) continue
+      const paint = CAR_PAINTS[Math.floor(random() * CAR_PAINTS.length)]
+      solid.push(block(paint, 4.3, 1.4, 1.8, x, h + 0.9, z))
+    }
+  }
+  return { solid, glass: [] }
+}
+
+/** An office block or hotel: glass on every side, with a core and plant on the roof. */
+function officeParts(building: Building): Parts {
+  const { width: w, length: l, height: h } = building
+  return {
+    solid: [
+      block(CONCRETE, w + 0.6, 4, l + 0.6, 0, 0, 0),
+      block(TRIM, w + 1.2, 0.8, l + 1.2, 0, h - 0.8, 0),
+      block(PLANT, w * 0.4, 2.6, l * 0.3, 0, h, l * 0.15),
+      block(CONCRETE, w * 0.3, h + 1.5, 7, 0, 0, -l / 2 + 6)
+    ],
+    glass: [glassBlock(w, h - 4.8, l, 0, 4, 0)]
+  }
+}
+
+/** A cargo shed: big doors onto the apron, truck docks behind, and a low arched roof. */
+function cargoParts(building: Building, airport: Airport, livery: string): Parts {
+  const { width: w, length: l, height: h } = building
+  const air = airside(building, airport)
+  const eaves = h * 0.8
+  const solid = [
+    block(STEEL, w, eaves, l, 0, 0, 0),
+    barrelRoof('#8c959b', w, l, eaves, h - eaves)(true),
+    block(livery, w + 0.4, 1.4, l + 0.4, 0, eaves - 2.2, 0),
+    // Canopies over the apron doors and over the truck docks
+    block(TRIM, 5, 0.4, l * 0.9, air * (w / 2 + 2.5), eaves * 0.62, 0),
+    block(TRIM, 4, 0.4, l * 0.9, -air * (w / 2 + 2), 5, 0)
+  ]
+  const doors = Math.round(l / 20)
+  for (let door = 0; door < doors; door++) {
+    const z = ((door + 0.5) / doors - 0.5) * l * 0.9
+    const open = door % 3 === 1
+    solid.push(block(open ? '#15181b' : '#a3aaae', 0.5, eaves * 0.6, 13, air * (w / 2 + 0.1), 0, z))
+    // Two truck docks behind each apron door
+    for (const half of [-4.5, 4.5]) {
+      solid.push(block('#3a3f44', 0.4, 3.4, 3.2, -air * (w / 2 + 0.1), 1.2, z + half))
+    }
+  }
+  return { solid, glass: [glassBlock(w * 0.6, 1.6, 0.3, 0, eaves * 0.5, l / 2 + 0.05)] }
+}
+
+/** The fire station: red doors facing the runway, and a watch room on the roof. */
+function fireParts(building: Building, airport: Airport): Parts {
+  const { width: w, length: l, height: h } = building
+  const air = airside(building, airport)
+  const solid = [
+    block('#d2cec4', w, h * 0.72, l, 0, 0, 0),
+    block(ROOF, w + 1, 0.3, l + 1, 0, h * 0.72, 0),
+    block('#d2cec4', w * 0.3, h * 0.2, l * 0.2, air * w * 0.3, h * 0.72, -l * 0.3),
+    block(ROOF, w * 0.3 + 1.6, 0.3, l * 0.2 + 1.6, air * w * 0.3, h, -l * 0.3)
+  ]
+  const bays = Math.max(2, Math.round(l / 9))
+  for (let bay = 0; bay < bays; bay++) {
+    const z = ((bay + 0.5) / bays - 0.5) * l * 0.9
+    solid.push(block('#b3261e', 0.4, h * 0.56, (l * 0.9) / bays - 1.2, air * (w / 2 + 0.1), 0, z))
+  }
+  return {
+    solid,
+    glass: [glassBlock(w * 0.3 + 0.3, h * 0.16, l * 0.2 + 0.3, air * w * 0.3, h * 0.76, -l * 0.3)]
+  }
+}
+
+/** A fuel tank: a white drum with a shallow cone for a roof, inside a low wall. */
+function tankParts(building: Building): Parts {
+  const { width: w, height: h } = building
+  const r = w * 0.42
+  return {
+    solid: [
+      drum('#e9ebec', r, r, h, 0, 20),
+      drum('#d7dadc', 0.3, r, h * 0.1, h, 20),
+      drum('#c4423a', r + 0.06, r + 0.06, h * 0.07, h * 0.82, 20),
+      block('#9a9d9c', w + 2, 0.9, 0.4, 0, 0, w / 2 + 1),
+      block('#9a9d9c', w + 2, 0.9, 0.4, 0, 0, -w / 2 - 1),
+      block('#9a9d9c', 0.4, 0.9, w + 2, w / 2 + 1, 0, 0),
+      block('#9a9d9c', 0.4, 0.9, w + 2, -w / 2 - 1, 0, 0)
+    ],
+    glass: []
+  }
+}
+
+/** A flying club: a low house with a pitched roof and a glazed lookout on top. */
+function clubParts(building: Building, airport: Airport): Parts {
+  const { width: w, length: l, height: h } = building
+  const air = airside(building, airport)
+  const walls = h * 0.7
+  return {
+    solid: [
+      block('#e3dccb', w, walls, l, 0, 0, 0),
+      ...pitchedRoof('#8a4b3a', w + 1, l, walls, h - walls),
+      block('#e3dccb', 4.4, 1.2, 4.4, 0, h - 0.4, -l / 2 + 4),
+      block(ROOF, 5.6, 0.25, 5.6, 0, h + 3, -l / 2 + 4),
+      block('#6a4a36', 0.2, 2.1, 1.1, air * (w / 2 + 0.05), 0, l * 0.3)
+    ],
+    glass: [
+      glassBlock(4.2, 2.2, 4.2, 0, h + 0.8, -l / 2 + 4),
+      glassBlock(0.3, 1.3, l * 0.4, air * (w / 2 + 0.05), 1.1, -l * 0.1)
+    ]
+  }
+}
+
+/** A row of small hangars under one long pitched roof, each with its own door. */
+function shedParts(building: Building, airport: Airport): Parts {
+  const { width: w, length: l, height: h } = building
+  const air = airside(building, airport)
+  const walls = h * 0.72
+  const solid = [
+    block('#b9bfc4', w, walls, l, 0, 0, 0),
+    ...pitchedRoof('#7f868c', w + 0.8, l, walls, h - walls)
+  ]
+  const doors = Math.round(l / 12.5)
+  for (let door = 0; door < doors; door++) {
+    const z = ((door + 0.5) / doors - 0.5) * l
+    solid.push(
+      block(
+        door % 2 ? '#a3aaae' : '#959da1',
+        0.3,
+        walls - 0.5,
+        l / doors - 0.8,
+        air * (w / 2 + 0.05),
+        0,
+        z
+      )
+    )
+  }
+  return { solid, glass: [] }
 }
 
 /**
@@ -208,20 +408,48 @@ function serviceGear(building: Building, airport: Airport, gap: number, random: 
   return solid
 }
 
-/** Rows of parked cars behind the terminal, a box each, where there is room for a car park. */
-function parkedCars(building: Building, airport: Airport, random: () => number) {
+/** Cargo containers on the apron side of a shed, and trucks backed up to its docks. */
+function cargoGear(building: Building, airport: Airport, random: () => number) {
   const solid: BufferGeometry[] = []
-  const park = carPark(airport)
-  if (!park) return solid
   const air = airside(building, airport)
-  for (let row = 0; row < park.rows; row++) {
+  const wall = building.width / 2
+  for (let z = -building.length * 0.42; z < building.length * 0.42; z += 2.1) {
+    if (random() > 0.55) continue
+    const paint = ['#c9cdd1', '#b8bcc0', '#d9d3c4'][Math.floor(random() * 3)]
+    for (let row = 0; row < 1 + Math.floor(random() * 2); row++) {
+      solid.push(block(paint, 1.6, 1.6, 1.6, air * (wall + 5 + row * 2.2), 0, z))
+    }
+  }
+  for (let z = -building.length * 0.4; z < building.length * 0.4; z += 9) {
+    if (random() > 0.5) continue
+    // A trailer at the dock with its cab pointing away from the shed
+    const paint = ['#f0f0ee', '#2f4f7a', '#a8322b', '#d9d3c4'][Math.floor(random() * 4)]
+    solid.push(block('#e8e8e6', 12, 2.7, 2.5, -air * (wall + 6.5), 1.2, z))
+    solid.push(block(paint, 2.4, 2.6, 2.4, -air * (wall + 14), 0.5, z))
+  }
+  return solid
+}
+
+/** Two fire engines on the forecourt, ready to roll. */
+function fireEngines(building: Building, airport: Airport) {
+  const air = airside(building, airport)
+  const wall = building.width / 2
+  return [-1, 1].flatMap(side => [
+    block('#c8d62a', 9.5, 2.6, 3, air * (wall + 9), 0.5, side * building.length * 0.22),
+    block('#22303a', 2.2, 1, 3.06, air * (wall + 12.6), 2.1, side * building.length * 0.22)
+  ])
+}
+
+/** Rows of parked cars in a car park's own frame, a box each. */
+function parkedCars(park: CarPark, random: () => number) {
+  const solid: BufferGeometry[] = []
+  for (const spine of parkRows(park)) {
     // Two lines of bays nose to nose, with a lane between this pair and the next
-    for (const line of [0, 1]) {
-      const x = -air * (building.width / 2 + 1 + FORECOURT + row * ROW + 2.6 + line * 5)
+    for (const line of [-1, 1]) {
       for (let z = -park.length / 2 + 4; z < park.length / 2 - 4; z += BAY) {
         if (random() > 0.6) continue
         const paint = CAR_PAINTS[Math.floor(random() * CAR_PAINTS.length)]
-        solid.push(block(paint, 4.3, 1.3 + random() * 0.4, 1.8, x, 0.1, z))
+        solid.push(block(paint, 4.3, 1.3 + random() * 0.4, 1.8, spine + line * 2.6, 0.1, z))
       }
     }
   }
@@ -232,14 +460,10 @@ function hangarParts(building: Building, airport: Airport, livery: string): Part
   const { width: w, length: l, height: h } = building
   const air = airside(building, airport)
   const eaves = h * 0.7
-  // Arched roof: half a cylinder lying along the hangar's depth, flattened to the height
-  const roof = new CylinderGeometry(l / 2, l / 2, w, 18, 1, false, 0, Math.PI)
-    .scale((0.3 * h) / (l / 2), 1, 1)
-    .rotateZ(Math.PI / 2)
-    .translate(0, eaves, 0)
   const solid = [
     block(STEEL, w, eaves, l, 0, 0, 0),
-    painted(roof, '#8c959b'),
+    // Arched roof: half a cylinder lying along the hangar's depth, flattened to the height
+    barrelRoof('#8c959b', l, w, eaves, h - eaves)(false),
     block(livery, w + 0.4, 1, l + 0.4, 0, eaves - 1.8, 0),
     // Door frame across the front, and an office along the back
     block('#7d858a', 0.4, h * 0.64, l * 0.88, air * (w / 2 + 0.1), 0, 0),
@@ -299,37 +523,84 @@ function towerParts(building: Building): Parts {
 }
 
 /**
- * Terminals, hangars, and control towers of every airport as two meshes: painted walls and
- * roofs, and glass. They stand on the footprints in the airport data, which the aircraft
- * collide with, and add service gear and parked cars that nothing collides with.
+ * Field equipment that nothing collides with, in world coordinates: floodlight masts on the
+ * aprons, and the row of landing-aid aerials past each end of a larger airport's main runway.
+ */
+function fieldGear(airport: Airport) {
+  const solid: BufferGeometry[] = []
+  const y = airport.elevation
+  for (const mast of apronMasts(airport)) {
+    solid.push(block('#8f969b', 0.5, mast.height, 0.5, mast.x, y, mast.z))
+    solid.push(block('#d9dcde', 2.6, 0.5, 2.6, mast.x, y + mast.height, mast.z))
+  }
+  if (airport.kind === 'airstrip') return solid
+  const runway = airport.runways[0]
+  for (const end of [-1, 1]) {
+    for (let across = -19.5; across <= 19.5; across += 3) {
+      const spot = fromStrip(runway, end * (runway.length / 2 + 120), across)
+      solid.push(block('#e0641f', 0.25, 2.6, 0.25, spot.x, y, spot.z))
+    }
+    const hut = fromStrip(runway, end * (runway.length / 2 + 120), 30)
+    solid.push(block('#e8e4d8', 3, 2.6, 3, hut.x, y, hut.z))
+  }
+  return solid
+}
+
+/** Rotation and place of a strip's own frame: X across it, Z back along its heading. */
+function frameOf(strip: Strip, y: number) {
+  return new Matrix4()
+    .makeRotationY((-strip.heading * Math.PI) / 180)
+    .setPosition(strip.x, y, strip.z)
+}
+
+/**
+ * The buildings of every airport as two meshes, painted walls and roofs, and glass, plus
+ * one mesh of small things for each airport: service gear, trucks, parked cars, masts, and
+ * aerials. Buildings stand on the footprints in the airport data, which the aircraft
+ * collide with. Nothing collides with the small things, which show only from close by.
  */
 export function airportBuildings() {
   const solid: BufferGeometry[] = []
   const glass: BufferGeometry[] = []
-  const place = new Matrix4()
-  AIRPORTS.forEach((airport, index) => {
+  const details = AIRPORTS.map((airport, index) => {
     const random = seededRandom(1200 + index)
     const livery = LIVERIES[index % LIVERIES.length]
     const apron = airport.aprons[0]
+    const small = fieldGear(airport)
     for (const building of airport.buildings) {
+      const place = frameOf(building, airport.elevation)
+      const gear: BufferGeometry[] = []
       let parts: Parts
       if (building.kind === 'terminal') {
         parts = terminalParts(building, airport, random)
         const apart = Math.abs(toStrip(building, apron.x, apron.z).across)
         const gap = apart - apron.width / 2 - building.width / 2
-        if (gap > 8) parts.solid.push(...serviceGear(building, airport, gap, random))
-        parts.solid.push(...parkedCars(building, airport, random))
+        if (gap > 8) gear.push(...serviceGear(building, airport, gap, random))
       } else if (building.kind === 'hangar') parts = hangarParts(building, airport, livery)
+      else if (building.kind === 'hall') parts = hallParts(building, airport)
+      else if (building.kind === 'garage') parts = garageParts(building, random)
+      else if (building.kind === 'office') parts = officeParts(building)
+      else if (building.kind === 'cargo') {
+        parts = cargoParts(building, airport, livery)
+        gear.push(...cargoGear(building, airport, random))
+      } else if (building.kind === 'fire') {
+        parts = fireParts(building, airport)
+        gear.push(...fireEngines(building, airport))
+      } else if (building.kind === 'tank') parts = tankParts(building)
+      else if (building.kind === 'club') parts = clubParts(building, airport)
+      else if (building.kind === 'shed') parts = shedParts(building, airport)
       else parts = towerParts(building)
-      // Local Z runs back along the building's heading, as the original models did
-      place
-        .makeRotationY((-building.heading * Math.PI) / 180)
-        .setPosition(building.x, airport.elevation, building.z)
       for (const part of parts.solid) solid.push(part.applyMatrix4(place))
       for (const part of parts.glass) glass.push(part.applyMatrix4(place))
+      for (const part of gear) small.push(part.applyMatrix4(place))
     }
+    for (const park of airport.carParks) {
+      const place = frameOf(park, airport.elevation)
+      for (const car of parkedCars(park, random)) small.push(car.applyMatrix4(place))
+    }
+    return { x: airport.x, z: airport.z, geometry: mergeGeometries(small) }
   })
-  return { solid: mergeGeometries(solid), glass: mergeGeometries(glass) }
+  return { solid: mergeGeometries(solid), glass: mergeGeometries(glass), details }
 }
 
 const GLASS_PARS = /* glsl */ `

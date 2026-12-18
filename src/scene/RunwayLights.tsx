@@ -21,15 +21,8 @@ import {
   RUNWAY_ENDS,
   type RunwayEnd
 } from '../world/approaches'
-import {
-  AIRPORTS,
-  type Airport,
-  fromStrip,
-  heightAt,
-  outside,
-  type Strip,
-  toStrip
-} from '../world/island'
+import { AIRPORTS, type Airport, fromStrip, heightAt, outside, type Strip } from '../world/island'
+import { apronMasts } from './airportBuildings'
 import { type Light, lightMaterial, pointScale, pointsGeometry, type Rgb } from './lightPoints'
 
 const WHITE: Rgb = [1, 0.96, 0.86]
@@ -195,7 +188,13 @@ function flashers() {
 /** True where a point lies on pavement other than the strip it belongs to. */
 function onOtherPavement(airport: Airport, own: Strip, x: number, z: number) {
   const groups = [airport.runways, airport.taxiways, airport.aprons, airport.pads]
-  return groups.some(group => group.some(strip => strip !== own && outside(strip, x, z) < 1.5))
+  if (groups.some(group => group.some(strip => strip !== own && outside(strip, x, z) < 1.5)))
+    return true
+  // A rounded corner is pavement too, out to where its arc starts and ends
+  return airport.fillets.some(({ points, reach }) => {
+    const [hub] = points
+    return Math.hypot(x - hub.x, z - hub.z) < reach + 1.5
+  })
 }
 
 // Metres between a taxiway's blue edge lights, and between the green lights along its lines
@@ -235,16 +234,15 @@ function taxiLights() {
         walked += length
       }
     }
-    // Floodlights on masts along the terminal's front light the apron
-    const terminal = airport.buildings.find(building => building.kind === 'terminal')
-    if (terminal) {
-      const runway = airport.runways[0]
-      const airside = Math.sign(toStrip(terminal, runway.x, runway.z).across) || 1
-      const masts = Math.max(2, Math.round(terminal.length / 110))
-      for (let mast = 0; mast < masts; mast++) {
-        const along = ((mast + 0.5) / masts - 0.5) * terminal.length
-        const { x, z } = fromStrip(terminal, along, airside * (terminal.width / 2 + 2))
-        lights.push({ ...lightAt(x, z, WHITE, terminal.height + 6), power: 2.4 })
+    // Floodlights on masts along the back of each apron
+    for (const mast of apronMasts(airport)) {
+      lights.push({ ...lightAt(mast.x, mast.z, WHITE, mast.height + 0.6), power: 2.4 })
+    }
+    // Blue lights round each rounded corner, where its arc runs
+    for (const { points } of airport.fillets) {
+      const arc = points.slice(1)
+      for (const point of [arc[0], arc[arc.length >> 1], arc[arc.length - 1]]) {
+        lights.push(lightAt(point.x, point.z, BLUE, 0.4))
       }
     }
     for (const hold of airport.holds) {

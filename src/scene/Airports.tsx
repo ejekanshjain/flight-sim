@@ -11,11 +11,14 @@ import {
   type Group,
   LinearFilter,
   LinearMipmapLinearFilter,
+  MeshLambertMaterial,
   MeshStandardMaterial,
   type Quaternion,
+  RepeatWrapping,
   SRGBColorSpace,
   Vector3
 } from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { game, useGame } from '../game/game'
 import type { AirlinerShape } from '../sim/aircraft'
 import {
@@ -26,18 +29,13 @@ import {
   fromStrip,
   heightAt,
   outside,
+  runwayNumber,
   type Stand,
   type Strip,
   toStrip
 } from '../world/island'
-import {
-  airportBuildings,
-  BAY,
-  buildingMaterials,
-  carPark,
-  FORECOURT,
-  ROW
-} from './airportBuildings'
+import { airportBuildings, BAY, buildingMaterials, parkRows } from './airportBuildings'
+import { airportSigns } from './airportSigns'
 import { depthBias } from './logDepth'
 import { detailTexture } from './textures'
 
@@ -72,6 +70,35 @@ function patchGeometry(patches: Patch[]) {
   geometry.setAttribute('position', new BufferAttribute(positions, 3))
   geometry.setAttribute('strip', new BufferAttribute(strips, 4))
   geometry.setIndex(index)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
+/**
+ * One flat mesh of the rounded corners where taxiways meet, each a fan of triangles. It
+ * carries the same attributes as `patchGeometry`, so the two merge into one mesh.
+ */
+function filletGeometry(airports: Airport[], lift: number) {
+  const positions: number[] = []
+  for (const airport of airports) {
+    const y = airport.elevation + lift
+    for (const { points } of airport.fillets) {
+      const [hub] = points
+      for (let i = 1; i < points.length - 1; i++) {
+        let [a, b] = [points[i], points[i + 1]]
+        // Wound so that the triangle faces up
+        if ((a.z - hub.z) * (b.x - hub.x) - (a.x - hub.x) * (b.z - hub.z) < 0) [a, b] = [b, a]
+        positions.push(hub.x, y, hub.z, a.x, y, a.z, b.x, y, b.z)
+      }
+    }
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
+  geometry.setAttribute(
+    'strip',
+    new BufferAttribute(new Float32Array((positions.length / 3) * 4), 4)
+  )
+  geometry.setIndex(Array.from({ length: positions.length / 3 }, (_, i) => i))
   geometry.computeVertexNormals()
   return geometry
 }
@@ -343,6 +370,12 @@ function taxiPaint(airport: Airport, y: number) {
     // Stop bar where the nose wheel parks
     paint.push(mark(standLane(stand), y, 0, 0, 0.6, 9))
   }
+  for (const stand of airport.spots) {
+    // A cargo stand gets a stop bar too. A tie-down gets a T to park a light aircraft on.
+    const lane = standLane(stand)
+    if (airport.kind === 'international') paint.push(mark(lane, y, 0, 0, 0.6, 9))
+    else paint.push(mark(lane, y, 0, 0, 0.3, 9), mark(lane, y, -4, 0, 8, 0.3))
+  }
   return paint
 }
 
@@ -419,28 +452,119 @@ function dressing(airport: Airport, y: number) {
       service.push(mark(terminal, y, 0, across, terminal.length, gap + 1))
     }
   }
-  const roads: Patch[] = []
+  const roads: Patch[] = airport.roads.map(road => ({ ...road, y }))
   const bays: Patch[] = []
-  const park = carPark(airport)
-  if (park) {
+  for (const park of airport.carParks) {
     roads.push({ ...park, y })
-    // Bays on both sides of a spine down each double row, starting past the forecourt
-    const inward = Math.sign(toStrip(park, airport.runways[0].x, airport.runways[0].z).across)
-    for (let row = 0; row < park.rows; row++) {
-      const spine = inward * (park.width / 2 - FORECOURT - row * ROW - 5.1)
+    // Bays on both sides of a spine down each double row
+    for (const spine of parkRows(park)) {
       bays.push(mark(park, y + 0.05, 0, spine, park.length - 8, 0.15))
       for (let along = -park.length / 2 + 4; along <= park.length / 2 - 4; along += BAY) {
         bays.push(mark(park, y + 0.05, along + BAY / 2, spine, 0.15, 10))
       }
     }
   }
+  // The service road inside the fence, one straight piece between each pair of its corners
+  for (let i = 1; i < airport.track.length; i++) {
+    const [from, to] = [airport.track[i - 1], airport.track[i]]
+    roads.push({
+      x: (from.x + to.x) / 2,
+      z: (from.z + to.z) / 2,
+      heading: (Math.atan2(to.x - from.x, from.z - to.z) * 180) / Math.PI,
+      // A little overlap squares off each corner
+      length: Math.hypot(to.x - from.x, to.z - from.z) + TRACK_WIDTH,
+      width: TRACK_WIDTH,
+      y: Math.max(heightAt(from.x, from.z), heightAt(to.x, to.z), airport.elevation) + 0.07
+    })
+  }
   return { shoulders, service, roads, bays }
 }
 
-/** Two-digit runway number for a heading in degrees, such as 09 or 27. */
-function runwayNumber(heading: number) {
-  const number = Math.round((((heading % 360) + 360) % 360) / 10) || 36
-  return String(number).padStart(2, '0')
+const TRACK_WIDTH = 5
+// The fence stands this tall, and its wire mesh repeats over this many metres
+const FENCE_HEIGHT = { international: 2.6, regional: 2.4, airstrip: 1.8 }
+const FENCE_PANEL = 3
+
+/**
+ * One panel of chain-link fence as a mask, white where there is metal: a post, rails, wire
+ * mesh, and strands of barbed wire.
+ */
+function fenceTexture() {
+  const canvas = document.createElement('canvas')
+  canvas.width = 128
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('The airport fence needs a 2D canvas, which this browser refused')
+  ctx.fillStyle = '#000000'
+  ctx.fillRect(0, 0, 128, 128)
+  ctx.strokeStyle = '#9c9c9c'
+  ctx.lineWidth = 1.2
+  for (let x = -128; x < 256; x += 9) {
+    ctx.beginPath()
+    ctx.moveTo(x, 16)
+    ctx.lineTo(x + 112, 128)
+    ctx.moveTo(x + 112, 16)
+    ctx.lineTo(x, 128)
+    ctx.stroke()
+  }
+  ctx.fillStyle = '#000000'
+  ctx.fillRect(0, 0, 128, 15)
+  ctx.fillStyle = '#ffffff'
+  // The post, the top and bottom rails, and three strands of barbed wire above them
+  ctx.fillRect(0, 2, 5, 126)
+  ctx.fillRect(0, 15, 128, 3)
+  ctx.fillRect(0, 124, 128, 3)
+  for (const strand of [3, 7, 11]) ctx.fillRect(0, strand, 128, 1.4)
+  const texture = new CanvasTexture(canvas)
+  texture.wrapS = RepeatWrapping
+  texture.anisotropy = 8
+  return texture
+}
+
+/** Every airport's fence as one mesh of upright panels that follow the ground. */
+function fenceGeometry() {
+  const positions: number[] = []
+  const uvs: number[] = []
+  const index: number[] = []
+  for (const airport of AIRPORTS) {
+    const tall = FENCE_HEIGHT[airport.kind]
+    for (const [from, to] of airport.fence) {
+      const panels = Math.hypot(to.x - from.x, to.z - from.z) / FENCE_PANEL
+      const corner = positions.length / 3
+      for (const [point, u] of [
+        [from, 0],
+        [to, panels]
+      ] as const) {
+        const y = heightAt(point.x, point.z)
+        positions.push(point.x, y, point.z, point.x, y + tall, point.z)
+        uvs.push(u, 0, u, 1)
+      }
+      // Both faces of each panel, so the one material lights them alike
+      index.push(corner, corner + 2, corner + 1, corner + 1, corner + 2, corner + 3)
+      index.push(corner, corner + 1, corner + 2, corner + 1, corner + 3, corner + 2)
+    }
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3))
+  geometry.setAttribute('uv', new BufferAttribute(new Float32Array(uvs), 2))
+  // Lit like the ground it stands on, the same from both sides
+  const normals = new Float32Array(positions.length)
+  for (let i = 1; i < normals.length; i += 3) normals[i] = 1
+  geometry.setAttribute('normal', new BufferAttribute(normals, 3))
+  geometry.setIndex(index)
+  return geometry
+}
+
+/**
+ * The fence's material. The mask sets how much of each pixel the wire covers, so the mesh
+ * is crisp up close and thins to a pale haze from further away, as a real fence does.
+ */
+function fenceMaterial() {
+  return new MeshLambertMaterial({
+    color: '#7d858a',
+    alphaMap: fenceTexture(),
+    alphaToCoverage: true
+  })
 }
 
 function numberTexture(label: string) {
@@ -653,6 +777,8 @@ function FuelTruck({ stand }: { stand: FuelStand }) {
 // Jet bridges, fuel trucks, and windsocks are smaller than a pixel from further away than
 // this many metres from their airport's middle, so they are not drawn
 const SMALL_THINGS_RANGE = 8000
+// Parked cars, service gear, and masts show from this far
+const DETAIL_RANGE = 4500
 
 /** Shows its children only while the camera is within `range` metres of a place on the map. */
 function Near(props: { x: number; z: number; range: number; children: ReactNode }) {
@@ -713,7 +839,10 @@ export function Airports() {
     }
     return {
       paved: [
-        { geometry: patchGeometry(taxiways), material: pavementMaterial('taxiway', LAYER.aprons) },
+        {
+          geometry: mergeGeometries([patchGeometry(taxiways), filletGeometry(AIRPORTS, 0.07)]),
+          material: pavementMaterial('taxiway', LAYER.aprons)
+        },
         { geometry: patchGeometry(aprons), material: pavementMaterial('apron', LAYER.aprons) },
         {
           geometry: patchGeometry(shoulders),
@@ -737,6 +866,8 @@ export function Airports() {
     }
   }, [surfaces, wet])
   const buildings = useMemo(() => ({ ...airportBuildings(), ...buildingMaterials() }), [])
+  const fence = useMemo(() => ({ geometry: fenceGeometry(), material: fenceMaterial() }), [])
+  const signs = useMemo(airportSigns, [])
   return (
     <>
       {surfaces.paved.map(({ geometry, material }) => (
@@ -761,6 +892,13 @@ export function Airports() {
       </mesh>
       <mesh geometry={buildings.solid} material={buildings.painted} />
       <mesh geometry={buildings.glass} material={buildings.glazed} />
+      <mesh geometry={fence.geometry} material={fence.material} />
+      <mesh geometry={signs.geometry} material={signs.material} />
+      {buildings.details.map(detail => (
+        <Near key={`${detail.x} ${detail.z}`} x={detail.x} z={detail.z} range={DETAIL_RANGE}>
+          <mesh geometry={detail.geometry} material={buildings.painted} />
+        </Near>
+      ))}
       {AIRPORTS.map(airport => (
         <group key={airport.name}>
           {airport.runways.map(runway => (

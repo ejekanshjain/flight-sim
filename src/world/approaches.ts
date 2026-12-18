@@ -1,4 +1,12 @@
-import { AIRPORTS, type Airport, fromStrip, heightAt, type Strip, toStrip } from './island'
+import {
+  AIRPORTS,
+  type Airport,
+  fromStrip,
+  heightAt,
+  runwayNumber,
+  type Strip,
+  toStrip
+} from './island'
 import { seededRandom } from './noise'
 
 /** One end of a runway, seen by an aircraft landing on it. Heading is in degrees. */
@@ -69,12 +77,6 @@ const VNAV_DOT = 23
 
 const DEGREES = 180 / Math.PI
 const radians = (degrees: number) => degrees / DEGREES
-
-/** Runway number from a heading: 270° becomes 27, 360° becomes 36. */
-function runwayNumber(heading: number) {
-  const number = Math.round((((heading % 360) + 360) % 360) / 10)
-  return String(number === 0 ? 36 : number).padStart(2, '0')
-}
 
 function buildEnds() {
   return AIRPORTS.flatMap(airport => {

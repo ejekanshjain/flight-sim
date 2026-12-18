@@ -954,11 +954,8 @@ export const TREES = buildTrees()
  */
 export const ROADS: [number, number][][] = CITIES.flatMap(city => {
   const airport = AIRPORTS.find(candidate => candidate.code === city.home) ?? AIRPORTS[0]
-  const terminal = airport.buildings[0]
-  // Arrive on the landside of the terminal: the side facing away from the runway
-  const runway = airport.runways[0]
-  const airside = Math.sign(toStrip(terminal, runway.x, runway.z).across) || 1
-  const landside = fromStrip(terminal, 0, -airside * (terminal.width / 2 + 30))
+  // Arrive on the landside of the terminal, where the airport's own road starts
+  const landside = airport.kerb
   const village = VILLAGE_SITES.reduce((nearest, site) =>
     Math.hypot(site[0] - city.x, site[1] - city.z) <
     Math.hypot(nearest[0] - city.x, nearest[1] - city.z)
@@ -1120,20 +1117,35 @@ export const OBSTACLES: Obstacle[] = [
     radius: 4,
     kind: 'building'
   },
-  // Long buildings become a row of circles, one for every stretch as long as they are deep
+  // Each building becomes a grid of boxes, small enough for the collision lookup
   ...AIRPORTS.flatMap(airport =>
     airport.buildings.flatMap(building => {
-      const circles = Math.max(1, Math.round(building.length / building.width))
-      return Array.from({ length: circles }, (_, i): Obstacle => {
-        const along = ((i + 0.5) / circles - 0.5) * building.length
-        return {
-          ...fromStrip(building, along, 0),
-          base: airport.elevation,
-          top: airport.elevation + building.height,
-          radius: building.width * 0.55,
-          kind: 'building'
+      const along = Math.ceil(building.length / 30)
+      const across = Math.ceil(building.width / 30)
+      const cellLength = building.length / along
+      const cellWidth = building.width / across
+      const cells: Obstacle[] = []
+      for (let i = 0; i < along; i++) {
+        for (let j = 0; j < across; j++) {
+          cells.push({
+            ...fromStrip(
+              building,
+              (i - (along - 1) / 2) * cellLength,
+              (j - (across - 1) / 2) * cellWidth
+            ),
+            base: airport.elevation,
+            top: airport.elevation + building.height,
+            radius: Math.hypot(cellLength, cellWidth) * 0.5,
+            kind: 'building',
+            box: {
+              halfWidth: cellWidth / 2,
+              halfDepth: cellLength / 2,
+              turn: -(building.heading * Math.PI) / 180
+            }
+          })
         }
-      })
+      }
+      return cells
     })
   )
 ]

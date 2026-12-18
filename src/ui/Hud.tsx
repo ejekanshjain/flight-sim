@@ -6,6 +6,7 @@ import { buttonsFor, promptText } from '../game/prompts'
 import type { AircraftSpec } from '../sim/aircraft'
 import { type Controls, DUMP_FLOOR, type FlightSim } from '../sim/flight-sim'
 import { AIRPORTS, outside } from '../world/island'
+import { AirportDisplay } from './AirportMap'
 import { AutopilotPanel } from './AutopilotPanel'
 import {
   AirspeedIndicator,
@@ -28,7 +29,7 @@ import { PHONE_QUERY, TOUCH_QUERY, TouchControls, TouchMenu, useMedia } from './
 import { FEET_PER_METRE, FPM_PER_MS, KNOTS_PER_MS, setText, useTelemetry } from './telemetry'
 
 // The instrument panel is laid out for this width and shrinks on narrower windows
-const PANEL_WIDTH = 1300
+const PANEL_WIDTH = 1480
 
 function usePanelScale() {
   const [scale, setScale] = useState(1)
@@ -1282,12 +1283,16 @@ function FlightHud() {
               <HeadingIndicator />
               <VerticalSpeedIndicator spec={spec} />
               <Tachometer spec={spec} />
+              <GlassScreens>
+                <AirportDisplay />
+              </GlassScreens>
             </>
           ) : (
             <GlassScreens>
               <PrimaryFlightDisplay spec={spec} />
               <NavigationDisplay />
               <EngineDisplay spec={spec} />
+              <AirportDisplay />
             </GlassScreens>
           )}
           <GearAndFuel spec={spec} />

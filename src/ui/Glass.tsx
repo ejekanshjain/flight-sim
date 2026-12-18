@@ -17,11 +17,11 @@ import {
 } from './telemetry'
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
-const SCREEN = 'h-44 shrink-0 rounded-sm bg-[#06080a] ring-2 ring-bezel'
-const WHITE = '#e8ecef'
-const GREEN = '#4be36f'
-const AMBER = '#f2a93b'
-const MAGENTA = '#e06bf0'
+export const SCREEN = 'h-44 shrink-0 rounded-sm bg-[#06080a] ring-2 ring-bezel'
+export const WHITE = '#e8ecef'
+export const GREEN = '#4be36f'
+export const AMBER = '#f2a93b'
+export const MAGENTA = '#e06bf0'
 const RED = '#e5503f'
 
 /** Collects elements rendered in a loop so a frame callback can move them. */

@@ -9,7 +9,9 @@ import {
   DoubleSide,
   type Group,
   type Material,
+  type Mesh,
   MeshBasicMaterial,
+  MeshLambertMaterial,
   MeshStandardMaterial,
   Quaternion,
   SRGBColorSpace,
@@ -1141,6 +1143,13 @@ function GearLeg(props: {
 // Propeller speed in rpm at 100%, and the share of it a turboprop holds on the ground
 const TURBOPROP_RPM = 1200
 const GROUND_PROP_SPEED = 0.71
+// Turns a second a fan makes for each percent of engine speed, and the fastest it gains speed
+const FAN_SPEED = 0.62
+const FAN_SPOOL = 0.7
+// Turns a second between which the blades fade into a blurred disc. Any faster and the
+// blades would seem to stand still or run backwards, as wheels do on film.
+const FAN_BLUR_FROM = 0.5
+const FAN_BLUR_FULL = 1.4
 // Folding wingtips: radians they lift to, the ground speed in m/s below which they fold,
 // and how much of their travel they cover each second
 const TIP_FOLD = 1.45
@@ -1181,12 +1190,35 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
       cowl: shiny(new MeshStandardMaterial({ color: colours.cowl, roughness: 0.4 }), 0.45),
       duct: new MeshStandardMaterial({ color: '#8b9198', roughness: 0.6, side: DoubleSide }),
       hot: shiny(new MeshStandardMaterial({ color: '#5a5d61', roughness: 0.4, metalness: 0.85 })),
-      leg: new MeshStandardMaterial({ color: '#c6cace', roughness: 0.5 })
+      leg: new MeshStandardMaterial({ color: '#c6cace', roughness: 0.5 }),
+      blade: new MeshStandardMaterial({ color: '#30353b', roughness: 0.5, metalness: 0.45 }),
+      swirl: new MeshStandardMaterial({ color: '#f2f2ee', roughness: 0.5, side: DoubleSide })
     }),
     [colours]
   )
   useDisposal(extra)
+  // Each engine's fan blurs by its own speed, so each needs its own disc
+  const fanDiscs = useMemo(
+    () =>
+      shape.engines.flatMap(() =>
+        [0, 1].map(
+          () =>
+            new MeshLambertMaterial({
+              map: built.fanBlur,
+              transparent: true,
+              opacity: 0,
+              depthWrite: false
+            })
+        )
+      ),
+    [shape, built]
+  )
+  useDisposal(fanDiscs)
 
+  const fans = useRef<(Group | null)[]>([])
+  const fanBlades = useRef<(Group | null)[]>([])
+  const fanBlurs = useRef<(Mesh | null)[]>([])
+  const fanSpeeds = useRef<number[]>([])
   const flaps = useRef<(Group | null)[]>([])
   const spoilers = useRef<(Group | null)[]>([])
   const stabs = useRef<Group>(null)
@@ -1248,8 +1280,34 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         if (tip) tip.rotation.z = fold.current * TIP_FOLD * (side === 1 ? 1 : -1)
       })
     }
-    // Turboprops hold their propeller speed: slower on the ground, full speed in flight
     const flying = game.getState().status === 'flying'
+    // Fans turn with their engines, windmill in the airflow, and take a while to run down
+    fans.current.forEach((fan, i) => {
+      const engine = sim.engines[i]
+      if (!fan || !engine) return
+      const windmill = sim.onGround ? 0 : Math.min(6, sim.indicatedAirspeed * 0.05)
+      const wanted = flying ? Math.max(engine.rpm * FAN_SPEED, windmill) : 0
+      const speed = fanSpeeds.current[i] ?? 0
+      const next =
+        wanted > speed
+          ? Math.min(wanted, speed + FAN_SPOOL * delta)
+          : Math.max(wanted, speed - (speed * 0.2 + 0.05) * delta)
+      fanSpeeds.current[i] = next
+      fan.rotation.z += next * Math.PI * 2 * delta
+      const blur = Math.min(
+        1,
+        Math.max(0, (next - FAN_BLUR_FROM) / (FAN_BLUR_FULL - FAN_BLUR_FROM))
+      )
+      fanDiscs[i].opacity = blur * 0.93
+      const [blades, disc] = [fanBlades.current[i], fanBlurs.current[i]]
+      // The disc covers the blades before they hide, so nothing pops
+      if (blades) blades.visible = blur < 1
+      if (!disc) return
+      disc.visible = blur > 0
+      // The disc drifts round slowly, the way a fast fan seems to under the eye
+      disc.rotation.z += delta * 2.4
+    })
+    // Turboprops hold their propeller speed: slower on the ground, full speed in flight
     propellers.current.forEach((propeller, i) => {
       const engine = sim.engines[i]
       if (!propeller || !engine) return
@@ -1356,8 +1414,30 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
             <mesh castShadow material={extra.cowl} geometry={turbofan.cowl} />
             <mesh material={paint.metal} geometry={turbofan.lip} />
             <mesh material={extra.duct} geometry={turbofan.duct} />
-            <mesh material={built.fanSkin} geometry={turbofan.fan} />
-            <mesh material={paint.dark} geometry={turbofan.spinner} />
+            <mesh material={built.fanSkin} geometry={turbofan.vanes} />
+            <mesh
+              ref={mesh => {
+                fanBlurs.current[index] = mesh
+              }}
+              material={fanDiscs[index]}
+              geometry={turbofan.blur}
+              visible={false}
+            />
+            <group
+              ref={group => {
+                fans.current[index] = group
+              }}
+            >
+              <group
+                ref={group => {
+                  fanBlades.current[index] = group
+                }}
+              >
+                <mesh castShadow material={extra.blade} geometry={turbofan.blades} />
+                <mesh material={extra.swirl} geometry={turbofan.swirl} />
+              </group>
+              <mesh material={paint.dark} geometry={turbofan.spinner} />
+            </group>
             <mesh castShadow material={extra.hot} geometry={turbofan.core} />
             <mesh castShadow material={paint.body} geometry={built.pylons[pylon]} />
           </>
