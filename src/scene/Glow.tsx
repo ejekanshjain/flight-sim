@@ -1,9 +1,16 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo } from 'react'
-import { DepthTexture, FloatType, HalfFloatType, Vector2, WebGLRenderTarget } from 'three'
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
+import {
+  DepthTexture,
+  FloatType,
+  HalfFloatType,
+  type Texture,
+  Vector2,
+  type WebGLRenderer,
+  WebGLRenderTarget
+} from 'three'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 
 // Only light brighter than this glows: the sun, lamps, fire, and glints off the sea
@@ -12,6 +19,86 @@ const STRENGTH = 0.45
 const RADIUS = 0.55
 // The glow is drawn this many times smaller than the frame, each way
 const BLOOM_SCALE = 2
+// The two directions each blur runs in
+const ACROSS = new Vector2(1, 0)
+const DOWN = new Vector2(0, 1)
+
+/**
+ * The glow around the brightest light in a frame, worked out into a texture of its own.
+ * The stock pass then adds it onto the frame, which draws over the whole multisampled
+ * frame a second time. Here the last step for the screen adds it instead.
+ */
+class GlowPass extends UnrealBloomPass {
+  private readonly quad = new FullScreenQuad()
+
+  /** The glow of the last frame given to `render`. */
+  get texture() {
+    return this.renderTargetsHorizontal[0].texture
+  }
+
+  render(renderer: WebGLRenderer, _unused: WebGLRenderTarget, frame: WebGLRenderTarget) {
+    const { quad } = this
+    // Every step fills its whole target, so none is cleared first
+    const autoClear = renderer.autoClear
+    renderer.autoClear = false
+    const draw = (material: typeof quad.material, target: WebGLRenderTarget) => {
+      quad.material = material
+      renderer.setRenderTarget(target)
+      quad.render(renderer)
+    }
+    const highPass = this.highPassUniforms as Record<string, { value: unknown }>
+    highPass.tDiffuse.value = frame.texture
+    highPass.luminosityThreshold.value = this.threshold
+    draw(this.materialHighPassFilter, this.renderTargetBright)
+
+    // Blur at five sizes, each half the one before, across and then down
+    let input = this.renderTargetBright
+    for (let i = 0; i < this.nMips; i++) {
+      const blur = this.separableBlurMaterials[i]
+      blur.uniforms.colorTexture.value = input.texture
+      blur.uniforms.direction.value = ACROSS
+      draw(blur, this.renderTargetsHorizontal[i])
+      blur.uniforms.colorTexture.value = this.renderTargetsHorizontal[i].texture
+      blur.uniforms.direction.value = DOWN
+      draw(blur, this.renderTargetsVertical[i])
+      input = this.renderTargetsVertical[i]
+    }
+
+    const { uniforms } = this.compositeMaterial
+    uniforms.bloomStrength.value = this.strength
+    uniforms.bloomRadius.value = this.radius
+    uniforms.bloomTintColors.value = this.bloomTintColors
+    draw(this.compositeMaterial, this.renderTargetsHorizontal[0])
+    renderer.autoClear = autoClear
+  }
+
+  dispose() {
+    super.dispose()
+    this.quad.dispose()
+  }
+}
+
+/** The step that turns the frame into screen colours, adding the glow to it first. */
+class GlowOutputPass extends OutputPass {
+  constructor(glow: Texture) {
+    super()
+    const plain = this.material.fragmentShader
+    const glowing = plain
+      .replace(
+        'uniform sampler2D tDiffuse;',
+        'uniform sampler2D tDiffuse;\nuniform sampler2D tGlow;'
+      )
+      .replace(
+        'gl_FragColor = texture2D( tDiffuse, vUv );',
+        'gl_FragColor = texture2D( tDiffuse, vUv ) + texture2D( tGlow, vUv );'
+      )
+    if (!glowing.includes('tGlow, vUv')) {
+      throw new Error('The output shader has changed, so the glow cannot be added to the frame')
+    }
+    this.material.fragmentShader = glowing
+    this.uniforms.tGlow = { value: glow }
+  }
+}
 
 /**
  * Draws the whole frame while mounted: the scene into a high-range image with a precise
@@ -23,31 +110,44 @@ export function Output({ glow }: { glow: boolean }) {
   const scene = useThree(state => state.scene)
   const camera = useThree(state => state.camera)
   const size = useThree(state => state.size)
-  const composer = useMemo(() => {
+  const stages = useMemo(() => {
     // Multisampled, so edges stay as smooth as when drawing straight to the screen. Depth
     // is kept as 32-bit floats, which a reversed depth buffer needs to tell a beach from
     // the sea 20 km away.
-    const target = new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: 4 })
-    target.depthTexture = new DepthTexture(1, 1, FloatType)
+    const frame = new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: 4 })
+    frame.depthTexture = new DepthTexture(1, 1, FloatType)
     // Nothing reads the depth back, so it is never copied out of the multisampled buffer
-    target.resolveDepthBuffer = false
-    const passes = new EffectComposer(gl, target)
-    passes.addPass(new RenderPass(scene, camera))
-    const bloom = glow ? new UnrealBloomPass(new Vector2(1, 1), STRENGTH, RADIUS, THRESHOLD) : null
-    if (bloom) passes.addPass(bloom)
-    passes.addPass(new OutputPass())
-    return { passes, bloom }
-  }, [gl, scene, camera, glow])
+    frame.resolveDepthBuffer = false
+    const bloom = glow ? new GlowPass(new Vector2(1, 1), STRENGTH, RADIUS, THRESHOLD) : null
+    const output = bloom ? new GlowOutputPass(bloom.texture) : new OutputPass()
+    output.renderToScreen = true
+    return { frame, bloom, output }
+  }, [glow])
   useEffect(() => {
     const ratio = gl.getPixelRatio()
-    composer.passes.setPixelRatio(ratio)
-    composer.passes.setSize(size.width, size.height)
+    const width = size.width * ratio
+    const height = size.height * ratio
+    stages.frame.setSize(width, height)
     // The glow is a blur, so it is worked out at half the frame's size each way, which
     // costs a quarter as much and looks the same
-    composer.bloom?.setSize((size.width * ratio) / BLOOM_SCALE, (size.height * ratio) / BLOOM_SCALE)
-  }, [composer, gl, size])
-  useEffect(() => () => composer.passes.dispose(), [composer])
+    stages.bloom?.setSize(width / BLOOM_SCALE, height / BLOOM_SCALE)
+  }, [stages, gl, size])
+  useEffect(
+    () => () => {
+      stages.frame.dispose()
+      stages.bloom?.dispose()
+      stages.output.dispose()
+    },
+    [stages]
+  )
   // A frame callback with a priority takes over drawing from the default renderer
-  useFrame((_, delta) => composer.passes.render(delta), 1)
+  useFrame(() => {
+    const { frame, bloom, output } = stages
+    gl.setRenderTarget(frame)
+    gl.render(scene, camera)
+    bloom?.render(gl, frame, frame)
+    output.render(gl, frame, frame, 0, false)
+    gl.setRenderTarget(null)
+  }, 1)
   return null
 }

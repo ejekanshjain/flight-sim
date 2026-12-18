@@ -70,17 +70,33 @@ function lanes(): Lane[] {
 }
 
 type Car = { lane: Lane; start: number; speed: number }
+/** One city's cars: where they sit in the list, and how far from its middle any can be. */
+type Fleet = { city: City; first: number; end: number; reach: number }
 
+/** Every car, city by city, and each city's share of the list. */
 function cars(all: Lane[]) {
   const random = seededRandom(1212)
   const list: Car[] = []
+  const fleets: Fleet[] = []
   for (const lane of all) {
+    let fleet = fleets[fleets.length - 1]
+    if (fleet?.city !== lane.city) {
+      const { city } = lane
+      fleet = {
+        city,
+        first: list.length,
+        end: list.length,
+        reach: Math.hypot(city.length, city.width) / 2
+      }
+      fleets.push(fleet)
+    }
     const length = lane.to - lane.from
     for (let at = random() * CAR_SPACING; at < length; at += CAR_SPACING * (0.6 + random() * 0.8)) {
       list.push({ lane, start: at, speed: CAR_SPEED[0] + random() * (CAR_SPEED[1] - CAR_SPEED[0]) })
     }
+    fleet.end = list.length
   }
-  return list
+  return { list, fleets }
 }
 
 const spot = new Vector3()
@@ -139,7 +155,7 @@ function beacons(): Light[] {
  */
 export function CityStreets() {
   const scene = useMemo(() => {
-    const list = cars(lanes())
+    const { list, fleets } = cars(lanes())
     const mesh = new InstancedMesh(
       new BoxGeometry(1, 1, 1).translate(0, 0.5, 0),
       new MeshStandardMaterial({ roughness: 0.35, metalness: 0.3 }),
@@ -163,6 +179,7 @@ export function CityStreets() {
     const beaconGeometry = pointsGeometry(beacons())
     return {
       list,
+      fleets,
       mesh,
       lights,
       lightMaterial: lightMaterial(0.45, true, { carry: 0.5 }),
@@ -172,28 +189,42 @@ export function CityStreets() {
   }, [])
 
   useFrame(({ camera }) => {
-    const { list, mesh, lights, lightMaterial: lamps, beaconMaterial } = scene
+    const { list, fleets, mesh, lights, lightMaterial: lamps, beaconMaterial } = scene
     const time = game.sceneryTime
     const night = nightUniform.value > 0.01
     lamps.visible = night
     beaconMaterial.visible = night && time % BEACON_PERIOD < BEACON_ON
     const positions = lights.getAttribute('position') as BufferAttribute
     const near = CAR_RANGE * CAR_RANGE
-    for (let i = 0; i < list.length; i++) {
-      const car = list[i]
-      carAt(car, time, spot)
-      if (spot.distanceToSquared(camera.position) > near) continue
-      const angle = carTurn(car)
-      turn.setFromAxisAngle(UP, angle)
-      mesh.setMatrixAt(i, matrix.compose(spot, turn, CAR_SIZE))
-      if (!night) continue
-      // Forward is -Z in the car's own axes
-      const forwardX = -Math.sin(angle)
-      const forwardZ = -Math.cos(angle)
-      const half = CAR_SIZE.z / 2
-      positions.setXYZ(i * 2, spot.x + forwardX * half, spot.y + 0.7, spot.z + forwardZ * half)
-      positions.setXYZ(i * 2 + 1, spot.x - forwardX * half, spot.y + 0.8, spot.z - forwardZ * half)
+    let moved = false
+    for (const { city, first, end, reach } of fleets) {
+      // A city wholly out of range has no car to move
+      const away = Math.hypot(camera.position.x - city.x, camera.position.z - city.z)
+      if (away > CAR_RANGE + reach) continue
+      for (let i = first; i < end; i++) {
+        const car = list[i]
+        carAt(car, time, spot)
+        if (spot.distanceToSquared(camera.position) > near) continue
+        const angle = carTurn(car)
+        turn.setFromAxisAngle(UP, angle)
+        mesh.setMatrixAt(i, matrix.compose(spot, turn, CAR_SIZE))
+        moved = true
+        if (!night) continue
+        // Forward is -Z in the car's own axes
+        const forwardX = -Math.sin(angle)
+        const forwardZ = -Math.cos(angle)
+        const half = CAR_SIZE.z / 2
+        positions.setXYZ(i * 2, spot.x + forwardX * half, spot.y + 0.7, spot.z + forwardZ * half)
+        positions.setXYZ(
+          i * 2 + 1,
+          spot.x - forwardX * half,
+          spot.y + 0.8,
+          spot.z - forwardZ * half
+        )
+      }
     }
+    // The cars go to the graphics card only when one has moved
+    if (!moved) return
     mesh.instanceMatrix.needsUpdate = true
     if (night) positions.needsUpdate = true
   })

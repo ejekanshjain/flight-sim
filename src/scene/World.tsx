@@ -243,6 +243,8 @@ const FOREST_REGIONS = 24
 const FOREST_RANGE = 13_000
 // Within this distance trees take their full shape; beyond it a plain one
 const FOREST_DETAIL_RANGE = 1600
+// After every other solid thing, which draws at 0, and before the sky, which draws at 1
+const GROUND_ORDER = 0.5
 
 function buildTerrain() {
   const side = GRID + 1
@@ -397,8 +399,42 @@ function glsl(hex: string) {
   return `vec3(${r.toFixed(4)}, ${g.toFixed(4)}, ${b.toFixed(4)})`
 }
 
+// The sea is opaque where the water is deeper than this, in metres
+const SEA_OPAQUE_DEPTH = 6.5
+// Seabed counts as hidden under water this deep, which allows for rounding in the stored depths
+const SEABED_HIDDEN_DEPTH = 8
+
+/** GLSL: the sea's depth in metres at a point on its surface, from one texel per grid corner. */
+const SEA_DEPTH_GLSL = /* glsl */ `
+  uniform sampler2D depthMap;
+  float seaDepth(vec2 surface) {
+    vec2 depthUv = (surface / ${WORLD_SIZE.toFixed(1)} + 0.5) * ${(GRID / (GRID + 1)).toFixed(8)} + ${(0.5 / (GRID + 1)).toFixed(8)};
+    float stored = textureLod(depthMap, clamp(depthUv, 0.0, 1.0), 0.0).r;
+    return stored * stored * ${MAX_DEPTH.toFixed(1)};
+  }
+`
+// Most of the ground is seabed that deep water hides. A seabed pixel finds where its line of
+// sight enters the sea, and stops at once when the water there is opaque, since the sea
+// then paints over whatever it would have drawn. Far away one pixel can span a beach and
+// the deep water before it, so every part of the pixel must lie under the surface.
+const TERRAIN_SEABED = /* glsl */ `
+  float seabedTop = vGround.y + fwidth(vGround.y);
+  if (seabedTop < -1.0 && cameraPosition.y > 0.0) {
+    vec3 seabedToCamera = cameraPosition - vGround;
+    vec2 seaSurface = vGround.xz - seabedToCamera.xz * (vGround.y / seabedToCamera.y);
+    if (seaDepth(seaSurface) > ${SEABED_HIDDEN_DEPTH.toFixed(1)}) {
+      #ifdef USE_FOG
+        gl_FragColor = vec4(fogColor, 1.0);
+      #else
+        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      #endif
+      return;
+    }
+  }
+`
 const TERRAIN_PARS = /* glsl */ `
   uniform sampler2D detailMap;
+  ${SEA_DEPTH_GLSL}
   varying vec3 vGround;
   // Forest canopy, farmland, steepness, and kept ground such as airport grass
   varying vec4 vCover;
@@ -564,6 +600,7 @@ function terrainMaterial() {
   const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 })
   material.onBeforeCompile = shader => {
     shader.uniforms.detailMap = { value: detailTexture }
+    shader.uniforms.depthMap = { value: depthTexture }
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -575,6 +612,11 @@ function terrainMaterial() {
       )
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${TERRAIN_PARS}`)
+      // After the depth is written, which the logarithmic depth buffer does in the shader
+      .replace(
+        '#include <logdepthbuf_fragment>',
+        `#include <logdepthbuf_fragment>\n${TERRAIN_SEABED}`
+      )
       .replace('#include <color_fragment>', TERRAIN_COLOR)
       .replace('#include <roughnessmap_fragment>', TERRAIN_ROUGHNESS)
       .replace('#include <normal_fragment_maps>', TERRAIN_BUMPS)
@@ -589,6 +631,11 @@ export function Terrain() {
       buildTerrain().map(({ near, far }) => {
         const meshes = { near: new Mesh(near, material), far: new Mesh(far, material) }
         meshes.near.receiveShadow = true
+        // The ground is the costliest surface to shade and lies under nearly everything, so
+        // it is drawn after the other solid things. The graphics card then skips the ground
+        // beneath pavement, buildings, trees, and the aircraft instead of shading it first.
+        meshes.near.renderOrder = GROUND_ORDER
+        meshes.far.renderOrder = GROUND_ORDER
         return meshes
       }),
     [material]
@@ -701,7 +748,7 @@ const SEA_FRAGMENT = /* glsl */ `
     color = mix(color, vec3(0.9, 0.93, 0.94) * lightLevel, foam * 0.9);
 
     // Shallow water is clear enough to show the sand below
-    float alpha = max(max(mix(0.25, 1.0, smoothstep(0.0, 6.5, depth)), foam), fresnel);
+    float alpha = max(max(mix(0.25, 1.0, smoothstep(0.0, ${SEA_OPAQUE_DEPTH.toFixed(1)}, depth)), foam), fresnel);
     gl_FragColor = vec4(applyHaze(color, distance), alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>

@@ -1,49 +1,54 @@
 import { useMemo } from 'react'
-import { CanvasTexture, SRGBColorSpace } from 'three'
+import { BoxGeometry, CanvasTexture, SRGBColorSpace } from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { useGame } from '../../game/game'
 import { BARGE, MOUNT_HEIGHT, RECOVERY } from '../../space/site'
 import { LAUNCH_SITE } from '../../world/island'
+import { useDisposal } from '../dispose'
 
 const CONCRETE = '#a5a39c'
 const STEEL = '#7d6f5e'
 const DARK = '#2b2c2f'
 
-/** A square lattice tower: four corner legs with cross bracing on each face, every 6 m. */
+/**
+ * A square lattice tower: four corner legs with cross bracing on each face, every 6 m.
+ * The legs are one mesh and the bracing another, since only the legs cast shadows.
+ */
 function Lattice(props: { x: number; z: number; width: number; height: number; color: string }) {
   const { width, height } = props
-  const half = width / 2
-  const levels = Math.floor(height / 6)
+  const parts = useMemo(() => {
+    const half = width / 2
+    const legs = [
+      [-half, -half],
+      [half, -half],
+      [half, half],
+      [-half, half]
+    ].map(([x, z]) => new BoxGeometry(0.6, height, 0.6).translate(x, height / 2, z))
+    const braces = Array.from(
+      { length: Math.floor(height / 6) },
+      (_, level) => (level + 1) * 6
+    ).flatMap(y =>
+      [0, 1, 2, 3].map(side =>
+        new BoxGeometry(width, 0.4, 0.4)
+          .rotateY((side * Math.PI) / 2)
+          .translate(
+            side === 1 ? half : side === 3 ? -half : 0,
+            y,
+            side === 0 ? half : side === 2 ? -half : 0
+          )
+      )
+    )
+    return { legs: mergeGeometries(legs), braces: mergeGeometries(braces) }
+  }, [width, height])
+  useDisposal(parts)
   return (
     <group position={[props.x, 0, props.z]}>
-      {[
-        [-half, -half],
-        [half, -half],
-        [half, half],
-        [-half, half]
-      ].map(([x, z]) => (
-        <mesh key={`${x},${z}`} position={[x, height / 2, z]} castShadow>
-          <boxGeometry args={[0.6, height, 0.6]} />
-          <meshStandardMaterial color={props.color} roughness={0.7} metalness={0.3} />
-        </mesh>
-      ))}
-      {Array.from({ length: levels }, (_, level) => (level + 1) * 6).map(height => (
-        <group key={height} position={[0, height, 0]}>
-          {[0, 1, 2, 3].map(side => (
-            <mesh
-              key={side}
-              rotation={[0, (side * Math.PI) / 2, 0]}
-              position={[
-                side === 1 ? half : side === 3 ? -half : 0,
-                0,
-                side === 0 ? half : side === 2 ? -half : 0
-              ]}
-            >
-              <boxGeometry args={[width, 0.4, 0.4]} />
-              <meshStandardMaterial color={props.color} roughness={0.7} metalness={0.3} />
-            </mesh>
-          ))}
-        </group>
-      ))}
+      <mesh geometry={parts.legs} castShadow>
+        <meshStandardMaterial color={props.color} roughness={0.7} metalness={0.3} />
+      </mesh>
+      <mesh geometry={parts.braces}>
+        <meshStandardMaterial color={props.color} roughness={0.7} metalness={0.3} />
+      </mesh>
     </group>
   )
 }
