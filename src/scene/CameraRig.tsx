@@ -1,6 +1,7 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useRef } from 'react'
 import { type PerspectiveCamera, Quaternion, Vector3 } from 'three'
+import { CameraFeel } from '../game/cameraFeel'
 import { game, useGame } from '../game/game'
 import { type LookView, runwayFocus } from '../game/look'
 import { heightAt } from '../world/island'
@@ -41,6 +42,16 @@ const ORBIT_HIGHEST = 1.45
 // Pixels per line and per page of wheel scroll, for mice that scroll by lines
 const WHEEL_LINE = 33
 const WHEEL_PAGE = 800
+// How far the aircraft's motion moves the camera: degrees the view widens at top speed, the
+// share of the chase distance it falls back and slides, and radians it leans, dips, and shakes
+const WIDEN = { chase: 9, cockpit: 6 }
+const FALL_BACK = 0.13
+const SLIDE = 0.07
+const SINK = 0.09
+const LEAN = 0.16
+const THUMP = 0.035
+const NOD = 0.03
+const TREMBLE = 0.011
 const forward = new Vector3()
 const target = new Vector3()
 const goal = new Vector3()
@@ -51,6 +62,8 @@ const offset = new Vector3()
 const runway = new Vector3()
 const subject = new Vector3()
 const inverse = new Quaternion()
+const side = new Vector3()
+const STILL = new CameraFeel()
 
 const viewers = new Set<(camera: PerspectiveCamera) => void>()
 
@@ -76,6 +89,8 @@ const smoothstep = (edge0: number, edge1: number, x: number) => {
  */
 export function CameraRig() {
   const mode = useGame(state => state.camera)
+  // Without camera motion the view reads a feel that never changes
+  const moving = useGame(state => state.cameraMotion)
   const camera = useThree(state => state.camera) as PerspectiveCamera
   const size = useThree(state => state.size)
   const trail = useRef(new Vector3(0, 0, -1))
@@ -107,8 +122,15 @@ export function CameraRig() {
     const blast = game.blastReplay
     // The wheel zooms the cockpit view, but not the circle round a wreck or a blast
     const zoom = wreck.active || blast ? 1 : look.fov
-    const fov = bombsight ? SIGHT_FOV : mode === 'cockpit' ? COCKPIT_FOV * zoom : CHASE_FOV
-    if (camera.fov !== fov) {
+    const riding = moving && !bombsight && !wreck.active && !blast
+    if (game.getState().status === 'flying') game.feel.update(Math.min(delta, 0.1), sim)
+    const feel = riding ? game.feel : STILL
+    const fov = bombsight
+      ? SIGHT_FOV
+      : mode === 'cockpit'
+        ? COCKPIT_FOV * zoom + feel.widen * WIDEN.cockpit * Math.min(1, zoom)
+        : CHASE_FOV + feel.widen * WIDEN.chase
+    if (Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov
       camera.updateProjectionMatrix()
     }
@@ -180,7 +202,7 @@ export function CameraRig() {
       } else look.update(delta, 'cockpit')
       camera.quaternion.copy(sim.orientation)
       camera.rotateY(look.yaw)
-      camera.rotateX(look.pitch - hover * HOVER_LOOK_DOWN)
+      camera.rotateX(look.pitch - hover * HOVER_LOOK_DOWN + feel.thump * NOD - feel.heavy * NOD)
     } else {
       sight.current = null
       circle.started = false
@@ -195,7 +217,8 @@ export function CameraRig() {
       forward.y *= 0.4
       if (forward.lengthSq() < 1e-6) forward.copy(trail.current)
       trail.current.lerp(forward.normalize(), 1 - Math.exp(-delta * 4)).normalize()
-      const back = view.distance * (1 - hover * HOVER_PULL) * look.distance
+      const back =
+        view.distance * (1 - hover * HOVER_PULL) * look.distance * (1 + feel.push * FALL_BACK)
       offset.copy(trail.current).multiplyScalar(-back)
       offset.y += (view.height + hover * HOVER_RISE) * look.distance
       target
@@ -229,16 +252,23 @@ export function CameraRig() {
           .multiplyScalar(reach)
       }
       camera.position.copy(sim.position).add(offset)
+      // The camera hangs a little outside a turn, and sinks as the load comes on
+      side.set(-offset.z, 0, offset.x).normalize()
+      camera.position.addScaledVector(side, feel.lean * SLIDE * back)
+      camera.position.y -= (feel.heavy * SINK - feel.thump * THUMP) * back
       keepAboveGround(camera.position, 1.2)
       // As the camera circles, the aircraft holds its place on screen, as in the normal view:
       // aim at it, then tilt up by as much as the normal view aims above it
       camera.up.set(0, 1, 0)
       camera.lookAt(subject)
       camera.rotateX(lift)
+      camera.rotateZ(-feel.lean * LEAN)
     }
+    camera.rotateX(feel.shakeX * TREMBLE)
+    camera.rotateZ(feel.shakeY * TREMBLE)
 
-    // The blast of a crash shakes the view
-    const shake = effects.shake * 0.05
+    // Blasts and gusts shake the view
+    const shake = moving ? effects.shake * 0.05 : 0
     if (shake > 0.0005) {
       camera.rotateX((Math.random() - 0.5) * shake)
       camera.rotateZ((Math.random() - 0.5) * shake)

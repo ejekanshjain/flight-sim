@@ -87,7 +87,7 @@ function HelipadMarks({ size, large }: { size: number; large: boolean }) {
  * other traffic, and where the mission step leads.
  */
 export function MiniMap({ large }: { large: boolean }) {
-  const storm = useGame(state => state.weather === 'storm')
+  const storm = useGame(state => state.skies.includes('storm'))
   const mapKey = buttonsFor('M', usePrompts()).join(' + ')
   const [windowHeight, setWindowHeight] = useState(window.innerHeight)
   useEffect(() => {

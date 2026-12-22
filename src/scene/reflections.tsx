@@ -2,6 +2,7 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef } from 'react'
 import {
   BackSide,
+  type Color,
   Mesh,
   type MeshStandardMaterial,
   PMREMGenerator,
@@ -9,6 +10,7 @@ import {
   ShaderMaterial,
   SphereGeometry,
   type Texture,
+  Vector3,
   type WebGLRenderTarget
 } from 'three'
 import { horizon, SUN_DIRECTION, sunGlow, zenith } from './atmosphere'
@@ -58,6 +60,10 @@ const FRAGMENT = /* glsl */ `
 `
 // Seconds between looks at the sky, so a storm's lightning cannot rebuild it every frame
 const CHECK_EVERY = 0.6
+// The picture is rebuilt once a colour has moved this far, or the sun has turned this much
+// (in radians), so the slow change of the day does not rebuild it all the time
+const COLOUR_STEP = 0.03
+const SUN_STEP = 0.07
 // Pixels along each side of the sky's picture. Building it takes a moment, so it is small.
 const SKY_SIZE = 64
 
@@ -85,7 +91,12 @@ export function Reflections() {
     scene.add(new Mesh(new SphereGeometry(50, 24, 16), material))
     return { scene, material }
   }, [])
-  const state = useRef({ target: null as WebGLRenderTarget | null, seen: '', wait: 0 })
+  const state = useRef({
+    target: null as WebGLRenderTarget | null,
+    seen: null as Color[] | null,
+    sun: new Vector3(),
+    wait: 0
+  })
   const generator = useMemo(() => new PMREMGenerator(gl), [gl])
 
   useEffect(
@@ -94,7 +105,7 @@ export function Reflections() {
       sky = null
       state.current.target?.dispose()
       state.current.target = null
-      state.current.seen = ''
+      state.current.seen = null
       generator.dispose()
       view.material.dispose()
     },
@@ -106,9 +117,23 @@ export function Reflections() {
     s.wait -= delta
     if (s.wait > 0) return
     s.wait = CHECK_EVERY
-    const now = [horizon, zenith, sunGlow, environment.ground].map(c => c.getHexString()).join()
-    if (now === s.seen) return
-    s.seen = now
+    const now = [horizon, zenith, sunGlow, environment.ground]
+    const { seen } = s
+    const same =
+      seen !== null &&
+      s.sun.angleTo(SUN_DIRECTION) < SUN_STEP &&
+      now.every((colour, i) => {
+        const { r, g, b } = seen[i]
+        const change = Math.max(
+          Math.abs(colour.r - r),
+          Math.abs(colour.g - g),
+          Math.abs(colour.b - b)
+        )
+        return change < COLOUR_STEP * (0.1 + Math.max(r, g, b))
+      })
+    if (same) return
+    s.seen = now.map(colour => colour.clone())
+    s.sun.copy(SUN_DIRECTION)
     // The sky is a soft gradient, so a small picture of it mirrors as well as a big one
     const target = generator.fromScene(view.scene, 0.03, 1, 100, { size: SKY_SIZE })
     const first = sky === null

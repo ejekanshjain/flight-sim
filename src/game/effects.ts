@@ -11,8 +11,9 @@ type Puff = {
   vx: number
   vy: number
   vz: number
-  /** Seconds until it disappears. */
+  /** Seconds until it disappears, and how old it starts out. */
   life: number
+  age?: number
   /** Diameter in metres at birth and at death. */
   size: number
   growTo: number
@@ -50,6 +51,10 @@ const SPRAY: Rgb = [0.85, 0.9, 0.93]
 /** Seconds a bomb's shock ring takes to spread out and fade. */
 export const SHOCKWAVE_LIFE = 1.6
 
+// Contrails form above this height in metres, about 25,000 ft, with a puff every few metres
+const CONTRAIL_FROM = 7600
+const CONTRAIL_GAP = 6
+
 const spot = new Vector3()
 const random = (min: number, max: number) => min + Math.random() * (max - min)
 
@@ -75,6 +80,7 @@ export class Effects {
   /** Metres flown since the last puff of dumped fuel. */
   private dumpDebt = 0
   private dustDebt = 0
+  private contrailDebt = 0
   /** Downwash puffs owed since the last one. */
   private washDebt = 0
 
@@ -97,7 +103,7 @@ export class Effects {
         puff.vx,
         puff.vy,
         puff.vz,
-        0,
+        puff.age ?? 0,
         puff.life,
         puff.size,
         puff.growTo,
@@ -234,6 +240,43 @@ export class Effects {
       }
     } else this.dustDebt = 0
     return chirp
+  }
+
+  /**
+   * White trails of ice behind each engine of a jet in the cold air high up. `engines` are
+   * the backs of the engines in body axes. The trails thicken with height.
+   */
+  contrail(dt: number, sim: FlightSim, engines: readonly Vector3[]) {
+    const cold = Math.min(1, (sim.position.y - CONTRAIL_FROM) / 1200)
+    if (cold <= 0) return
+    this.contrailDebt += sim.trueAirspeed * dt
+    while (this.contrailDebt > CONTRAIL_GAP) {
+      this.contrailDebt -= CONTRAIL_GAP
+      for (const engine of engines) {
+        // The trail turns to ice a little way behind the engine
+        spot
+          .copy(engine)
+          .setZ(engine.z + 18 + this.contrailDebt)
+          .applyQuaternion(sim.orientation)
+          .add(sim.position)
+        this.add({
+          x: spot.x,
+          y: spot.y,
+          z: spot.z,
+          vx: random(-0.4, 0.4),
+          vy: random(-0.6, 0),
+          vz: random(-0.4, 0.4),
+          life: random(11, 15),
+          // A puff fades in over its first moments, and a trail starts right at the engine
+          age: 1.1,
+          size: 4,
+          growTo: random(13, 18),
+          color: WHITE,
+          opacity: 0.42 * cold,
+          drag: 0.5
+        })
+      }
+    }
   }
 
   /**

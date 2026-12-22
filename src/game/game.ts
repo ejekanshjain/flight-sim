@@ -19,8 +19,10 @@ import {
   ISLAND_GROUND,
   outside
 } from '../world/island'
-import { Sound } from './audio'
+import { Outside } from '../world/weather'
+import { EARSHOT, type Passing, Sound } from './audio'
 import { Bombs, type Impact } from './bombs'
+import { CameraFeel } from './cameraFeel'
 import {
   earned,
   type Grade,
@@ -91,6 +93,11 @@ export type GameState = {
   spaceLegs: boolean
   spaceDebris: Debris[]
   camera: CameraMode
+  /** The camera leans, shakes, and falls back with the aircraft. */
+  cameraMotion: boolean
+  /** In free flight the sun moves and the weather changes as you fly. */
+  passingTime: boolean
+  passingWeather: boolean
   /** Looking down from the bomb bay with the aiming cross. Tab switches it on and off. */
   bombsight: boolean
   /** Photo mode: the flight holds still, the panels hide, and a free camera looks around. */
@@ -108,8 +115,11 @@ export type GameState = {
   frameCap: FrameCap
   /** The browser draws without the graphics card, which makes the game slow and hot. */
   softwareGraphics: boolean
+  /** The weather and time of day a flight starts in. */
   weather: Weather
   time: TimeOfDay
+  /** The weather outside now, and the one it is turning into. Both match while it holds. */
+  skies: [now: Weather, next: Weather]
   crash: CrashReason | null
   /** True once the crash has played out and the menu may cover it. */
   crashShown: boolean
@@ -146,8 +156,12 @@ export const promptsFor = (state: GameState): Prompts => {
 
 /** Mean wind speed in m/s for each setting. */
 export const WIND_SPEEDS: Record<WindLevel, number> = { calm: 0, light: 4, strong: 9 }
-/** Direction the wind blows from, in degrees clockwise from north. */
+/** Direction the wind blows from on missions, in degrees clockwise from north. */
 export const WIND_FROM = 60
+// In free flight the wind blows from up to this many degrees either side of the runway you
+// start on, so it is always more ahead than behind, and then wanders
+const WIND_SPREAD = 65
+const WIND_WANDER = 30
 
 // A bomb's blast throws debris straight up and out, carried by nothing
 // Holding Enter over a city drops a string of bombs: the first repeat after this many
@@ -176,8 +190,11 @@ const COLLAPSE_REPLAY = 10
 // A flight counts once the aircraft has climbed this high, in metres
 const AIRBORNE_HEIGHT = 30
 
-/** True when an aircraft can use an airport's main runway. */
-export const canUse = (spec: AircraftSpec, airport: Airport) =>
+/**
+ * True when an airport's main runway is long enough for an aircraft at its full weight. This
+ * is advice for the menu: the pilot may use any airport.
+ */
+export const suits = (spec: AircraftSpec, airport: Airport) =>
   airport.runways[0].length >= spec.runwayNeeded
 
 const spotsBySpec = new WeakMap<AircraftSpec, Vector3[]>()
@@ -219,6 +236,13 @@ class Game {
   })
   /** Current air mass velocity in m/s, including gusts. */
   readonly wind = new Vector3()
+  /** The live hour and weather, which move on in free flight. */
+  readonly outside = new Outside()
+  /** How the aircraft's motion moves the camera. */
+  readonly feel = new CameraFeel()
+  /** Direction the wind blows from now, in degrees, and its mean speed in m/s. */
+  windFrom = WIND_FROM
+  windSpeed = 0
   /** Thunderstorm air, windshear alert, and lightning. */
   readonly storm = new Storm()
   /** Seconds the boats, balloons, birds, and other aircraft have been moving. It stops while paused. */
@@ -267,6 +291,7 @@ class Game {
     instruments: false,
     softwareGraphics: false,
     ...savedState(),
+    skies: ['clear', 'clear'],
     crash: null,
     crashShown: false,
     arrival: null,
@@ -286,12 +311,21 @@ class Game {
   private liftoffTime: number | null = null
   private sinkRate = 0
   private touchdownRate = 0
+  // The wind a flight starts with, and when it started
+  private windStart = WIND_FROM
+  private windSince = 0
+  // Cockpit switches last frame, to hear them click, and the nearest aircraft's distance
+  private switches: string | null = null
+  private nearest: { craft: object; distance: number } | null = null
   private readonly sound = new Sound()
   private readonly controller = new Controller()
   private readonly stateListeners = new Set<() => void>()
   private readonly frameListeners = new Set<() => void>()
 
   constructor() {
+    this.outside.setTime(this.state.time)
+    this.outside.setWeather(this.state.weather)
+    this.state.skies = [this.state.weather, this.state.weather]
     this.placeAtStand()
   }
 
@@ -324,23 +358,31 @@ class Game {
   selectAircraft = (id: string) => {
     const selected = HANGAR.find(spec => spec.id === id)
     if (!selected) return
-    // An airliner cannot leave from a short strip, so fall back to the first airport that fits
-    const departure = canUse(selected, this.state.departure)
-      ? this.state.departure
-      : (AIRPORTS.find(airport => canUse(selected, airport)) ?? AIRPORTS[0])
-    // A destination the new aircraft cannot land at is dropped
-    const { destination } = this.state
-    const keep = destination && destination !== departure && canUse(selected, destination)
-    this.change({ selected, departure, destination: keep ? destination : null })
+    this.change({ selected })
     if (this.state.status === 'menu') this.placeAtStand()
   }
 
   /** Picks the airport the next flight starts from. */
   selectDeparture = (name: string) => {
     const departure = AIRPORTS.find(airport => airport.name === name)
-    if (!departure || !canUse(this.state.selected, departure)) return
+    if (!departure) return
     const destination = this.state.destination === departure ? null : this.state.destination
     this.change({ departure, destination })
+    if (this.state.status === 'menu') this.placeAtStand()
+  }
+
+  /**
+   * Picks another aircraft at random, and an airport with a long enough runway for it. No
+   * runway is long enough for the Space Shuttle, which gets the longest.
+   */
+  shuffle = () => {
+    const pick = <T>(list: T[]) => list[Math.floor(Math.random() * list.length)]
+    const selected = pick(HANGAR.filter(spec => spec !== this.state.selected))
+    const fits = AIRPORTS.filter(airport => suits(selected, airport))
+    const others = fits.filter(airport => airport !== this.state.departure)
+    const departure = pick(others.length > 0 ? others : [AIRPORTS[0]])
+    const destination = this.state.destination === departure ? null : this.state.destination
+    this.change({ selected, departure, destination })
     if (this.state.status === 'menu') this.placeAtStand()
   }
 
@@ -581,12 +623,16 @@ class Game {
 
   private beginOnRunway() {
     this.changeAircraft()
-    const runway = this.state.departure.runways[0]
-    const start = fromStrip(runway, -runway.length / 2 + 150, 0)
-    this.sim.placeOnGround(start.x, start.z, (runway.heading * Math.PI) / 180)
+    this.placeOnRunway()
     this.pilot.resetForGround(this.sim, false)
     this.fly()
     this.loadPlan()
+  }
+
+  private placeOnRunway() {
+    const runway = this.state.departure.runways[0]
+    const start = fromStrip(runway, -runway.length / 2 + 150, 0)
+    this.sim.placeOnGround(start.x, start.z, (runway.heading * Math.PI) / 180)
   }
 
   private beginInAir() {
@@ -629,7 +675,7 @@ class Game {
           { x: here.x, z: here.z, heading: this.sim.heading },
           destination,
           spec,
-          WIND_FROM
+          this.windFrom
         ),
         this.sim
       )
@@ -643,7 +689,10 @@ class Game {
     const runway = departure.runways[0]
     const liftOff = fromStrip(runway, runway.length / 2, 0)
     const heading = (runway.heading * Math.PI) / 180
-    this.nav.load(planRoute({ ...liftOff, heading }, destination, selected, WIND_FROM), this.sim)
+    this.nav.load(
+      planRoute({ ...liftOff, heading }, destination, selected, this.windFrom),
+      this.sim
+    )
   }
 
   pause = () => {
@@ -689,6 +738,9 @@ class Game {
   setWeather = (weather: Weather) => this.change({ weather })
   setTime = (time: TimeOfDay) => this.change({ time })
   toggleMuted = () => this.change({ muted: !this.state.muted })
+  setCameraMotion = (on: boolean) => this.change({ cameraMotion: on })
+  setPassingTime = (on: boolean) => this.change({ passingTime: on })
+  setPassingWeather = (on: boolean) => this.change({ passingWeather: on })
   setCoach = (on: boolean) => this.change({ coach: on })
   setControls = (controls: ControlsChoice) => this.change({ controls })
   setFrameCap = (frameCap: FrameCap) => this.change({ frameCap })
@@ -752,6 +804,9 @@ class Game {
       coach: this.state.coach,
       map: this.state.map,
       camera: this.state.camera,
+      cameraMotion: this.state.cameraMotion,
+      passingTime: this.state.passingTime,
+      passingWeather: this.state.passingWeather,
       graphics: this.state.graphics,
       frameCap: this.state.frameCap,
       controls: this.state.controls,
@@ -780,6 +835,7 @@ class Game {
       this.syncSpace()
       if (result) this.finishSpace(result)
     } else if (status === 'flying') {
+      if (!this.state.mission) this.passOutside(dt)
       this.nav.update(this.sim)
       this.pilot.update(dt, this.sim, this.nav)
       const steps = Math.ceil(dt / MAX_STEP)
@@ -801,11 +857,16 @@ class Game {
       if (this.sim.crash) this.breakUp(this.sim.crash)
       else {
         this.gpws.windshear = this.storm.detectShear(dt, this.sim)
-        if (this.state.weather === 'storm') {
+        if (this.storm.rough) {
           this.effects.shake = Math.max(this.effects.shake, this.storm.jolt(dt, this.sim))
         }
         this.gpws.update(dt, this.sim, this.pilot.controls, this.nav)
-        if (this.effects.emitFlight(dt, this.sim, ISLAND_GROUND)) this.sound.chirp()
+        // The sink rate is still the last one in the air, as the flight is tracked below
+        if (this.effects.emitFlight(dt, this.sim, ISLAND_GROUND)) {
+          this.sound.touchdown(this.sinkRate)
+        }
+        this.contrails(dt)
+        this.hearSwitches()
         this.burnEngines(dt)
         this.refuel(dt)
         this.trackFlight(dt)
@@ -827,11 +888,11 @@ class Game {
     if (status === 'flying' || status === 'crashed') this.effects.update(dt, this.wind)
     const audible = !this.state.muted && !inSpace && (status === 'flying' || status === 'crashed')
     if (status !== 'paused') {
-      const strike = this.storm.lightning.update(dt, this.state.weather === 'storm', this.focus)
+      const strike = this.storm.lightning.update(dt, this.outside.now.storm > 0.5, this.focus)
       if (strike !== null && audible) this.sound.thunder(strike)
     }
     if (inSpace) this.spaceSound(!this.state.muted && status === 'flying')
-    else this.sound.update(this.sim, audible ? status : 'silent')
+    else this.sound.update(this.sim, audible ? status : 'silent', this.surroundings(dt))
     for (const listener of this.frameListeners) listener()
   }
 
@@ -896,11 +957,11 @@ class Game {
       return true
     } else if (code === 'KeyN' && !repeat) {
       if (shift) this.nav.select(null, this.sim)
-      else this.nav.cycle(this.sim, WIND_FROM)
+      else this.nav.cycle(this.sim, this.windFrom)
       this.pilot.flyApproach(false, this.sim, this.nav)
     } else if (code === 'KeyT' && !repeat) {
       // With nothing picked yet, take the best approach at the nearest airport
-      if (!this.nav.approach) this.nav.cycle(this.sim, WIND_FROM)
+      if (!this.nav.approach) this.nav.cycle(this.sim, this.windFrom)
       this.pilot.flyApproach(!this.pilot.flyingApproach, this.sim, this.nav)
     } else return this.pilot.press(code, repeat, this.sim, this.nav, shift)
     return false
@@ -970,6 +1031,78 @@ class Game {
     if (this.distressTimer > 0) return
     this.distressTimer = DISTRESS_GAP
     this.effects.distressSmoke(spot.set(rescue.x, 1.5, rescue.z))
+  }
+
+  /** Moves the sun and the weather along in free flight, where the settings let them. */
+  private passOutside(dt: number) {
+    const { outside } = this
+    if (this.state.passingTime) outside.passTime(dt)
+    if (this.state.passingWeather && outside.passWeather(dt)) {
+      this.setState({ skies: [outside.from, outside.to] })
+    }
+  }
+
+  /** What the player hears around the aircraft: rain, the ground, and the nearest traffic. */
+  private surroundings(dt: number) {
+    const { sim } = this
+    const { rain, top } = this.outside.now
+    return {
+      cockpit: this.state.camera === 'cockpit' && !this.wreck.active,
+      rain: sim.position.y < top ? rain : 0,
+      rough: ISLAND_GROUND.surfaceAt(sim.position.x, sim.position.z) === 'grass',
+      passing: this.passing(dt)
+    }
+  }
+
+  /** The nearest aircraft in earshot: how far, how fast it closes in, and on which side. */
+  private passing(dt: number): Passing | null {
+    const { sim } = this
+    let craft: { position: Vector3 } | null = null
+    let distance = EARSHOT
+    const listen = (other: { position: Vector3 }) => {
+      const away = other.position.distanceTo(sim.position)
+      if (away >= distance) return
+      craft = other
+      distance = away
+    }
+    for (const other of this.traffic.flying) if (other.visible) listen(other)
+    for (const enemy of this.combat.enemies) if (enemy.alive) listen(enemy)
+    const before = this.nearest
+    const found = craft as { position: Vector3 } | null
+    this.nearest = found && { craft: found, distance }
+    if (!found) return null
+    const closing = before?.craft === found && dt > 0 ? (before.distance - distance) / dt : 0
+    spot.copy(found.position).sub(sim.position)
+    const side = spot.dot(mapSpot.set(1, 0, 0).applyQuaternion(sim.orientation))
+    return { distance, closing, side: side / Math.max(distance, 1) }
+  }
+
+  /** Clicks when a switch or lever in the cockpit moves. */
+  private hearSwitches() {
+    const c = this.pilot.controls
+    const { autopilot, autothrottle, landingLights } = this.pilot
+    const now = [
+      c.battery,
+      c.fuelPumps,
+      c.parkingBrake,
+      c.flapNotch,
+      c.gearDown,
+      c.speedBrake,
+      c.fuelDump,
+      ...c.engineSwitches,
+      autopilot.on,
+      autothrottle.on,
+      landingLights
+    ].join()
+    if (this.switches !== null && this.switches !== now) this.sound.click()
+    this.switches = now
+  }
+
+  /** Jets flying high leave white trails behind their engines. */
+  private contrails(dt: number) {
+    const { sim } = this
+    if (sim.spec.engine.type !== 'jet' || sim.enginesRunning === 0) return
+    this.effects.contrail(dt, sim, engineSpots(sim.spec))
   }
 
   /** Advances the mission's objectives, and ends the flight once it passes or fails. */
@@ -1227,11 +1360,23 @@ class Game {
   /** Swaps the world's aircraft for the selected one and clears any wreckage. */
   private changeAircraft() {
     const spec = this.state.selected
+    this.turnWind()
     this.wreck.reset()
     this.effects.clear()
     this.sim.setAircraft(spec)
     if (this.state.flown !== spec) this.setState({ flown: spec })
     return spec
+  }
+
+  /** Sets the wind a flight starts with. Missions keep theirs, so they stay the same each time. */
+  private turnWind() {
+    const runway = this.state.departure.runways[0]
+    this.windStart = this.state.mission
+      ? WIND_FROM
+      : runway.heading + (Math.random() * 2 - 1) * WIND_SPREAD
+    this.windSince = this.time
+    // The flight plan picks its runway by this wind before the first frame
+    this.windFrom = (this.windStart + 360) % 360
   }
 
   private placeAtStand() {
@@ -1246,6 +1391,8 @@ class Game {
         ? { x: pad.x, z: pad.z, heading: (pad.heading * Math.PI) / 180 }
         : stands[Math.floor(stands.length / 2)]
     this.sim.placeOnGround(stand.x, stand.z, stand.heading)
+    // The largest aircraft do not fit an airstrip's stand, so they wait on its runway
+    if (findCollision(this.sim, this.sceneryTime, this.traffic)) this.placeOnRunway()
     // At the stand everything starts cold and dark
     this.pilot.resetForGround(this.sim, true)
   }
@@ -1259,13 +1406,20 @@ class Game {
     this.look.reset()
     this.gpws.reset(this.sim)
     this.storm.reset()
+    // Every flight starts at the hour and in the weather picked for it
+    this.outside.setTime(this.state.time)
+    this.outside.setWeather(this.state.weather)
+    this.feel.reset()
+    this.switches = null
     this.nav.load(null, this.sim)
     this.sound.start()
+    this.sound.settle(this.sim)
     this.liftoffTime = null
     this.sinkRate = 0
     this.touchdownRate = 0
     this.setState({
       status: 'flying',
+      skies: [this.state.weather, this.state.weather],
       bombsight: false,
       crash: null,
       crashShown: false,
@@ -1293,17 +1447,22 @@ class Game {
   }
 
   /**
-   * Steady wind with gusts and small, slow direction swings. Storm weather and a mission's
-   * microburst add their own air, with random gusts advanced by `dt` seconds.
+   * Steady wind with gusts and small, slow direction swings. Cloud, rain, storms, and a
+   * mission's microburst add rough air, with random gusts advanced by `dt` seconds.
    */
   private updateWind(dt = 0) {
-    const speed = WIND_SPEEDS[this.state.wind]
     const t = this.time
+    const { mission } = this.state
+    // In free flight the wind slowly wanders and freshens over several minutes
+    const since = mission ? 0 : t - this.windSince
+    this.windFrom = (this.windStart + WIND_WANDER * Math.sin(since * 0.008) + 360) % 360
+    this.windSpeed = WIND_SPEEDS[this.state.wind] * (1 + 0.25 * Math.sin(since * 0.013))
+    const speed = this.windSpeed
     // Gusts come every few seconds, well away from the slow 15 to 35 second swing in speed
     // and height that a disturbed aircraft settles with, so they never build it up
     const gust = 1 + 0.2 * Math.sin(t * 0.83) + 0.12 * Math.sin(t * 1.9 + 1.7)
     const toward =
-      ((WIND_FROM + 180) * Math.PI) / 180 +
+      ((this.windFrom + 180) * Math.PI) / 180 +
       0.15 * Math.sin(t * 0.23 + 0.5) +
       0.08 * Math.sin(t * 0.9)
     this.wind.set(
@@ -1311,9 +1470,7 @@ class Game {
       speed * 0.06 * Math.sin(t * 1.9 + 0.3),
       -Math.cos(toward) * speed * gust
     )
-    // Outside a storm with no microburst this adds nothing, and clears the windshear input
-    const { weather, mission } = this.state
-    this.storm.addWind(dt, this.sim, weather === 'storm', mission?.microburst ?? null, this.wind)
+    this.storm.addWind(dt, this.sim, this.outside.now, mission?.microburst ?? null, this.wind)
   }
 
   private setState(patch: Partial<GameState>) {
@@ -1322,6 +1479,12 @@ class Game {
       saveLogbook(this.logbook)
     }
     this.state = { ...this.state, ...patch }
+    // A time or weather that was picked applies at once, and the cycle carries on from it
+    if (patch.time) this.outside.setTime(patch.time)
+    if (patch.weather) {
+      this.outside.setWeather(patch.weather)
+      this.state.skies = [patch.weather, patch.weather]
+    }
     for (const listener of this.stateListeners) listener()
   }
 }
@@ -1331,15 +1494,15 @@ function savedState() {
   const saved = loadSettings()
   const selected = HANGAR.find(spec => spec.id === saved.aircraft) ?? DEFAULT_AIRCRAFT
   const byCode = (code: string | null) => AIRPORTS.find(airport => airport.code === code)
-  const stored = byCode(saved.departure)
   const departure =
-    stored && canUse(selected, stored)
-      ? stored
-      : (AIRPORTS.find(airport => canUse(selected, airport)) ?? AIRPORTS[0])
+    byCode(saved.departure) ?? AIRPORTS.find(airport => suits(selected, airport)) ?? AIRPORTS[0]
   const target = byCode(saved.destination)
-  const destination = target && target !== departure && canUse(selected, target) ? target : null
+  const destination = target && target !== departure ? target : null
   return {
     camera: saved.camera,
+    cameraMotion: saved.cameraMotion,
+    passingTime: saved.passingTime,
+    passingWeather: saved.passingWeather,
     wind: saved.wind,
     muted: saved.muted,
     coach: saved.coach,

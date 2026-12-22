@@ -1,5 +1,4 @@
 import {
-  CanvasTexture,
   DataTexture,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -9,7 +8,8 @@ import {
   type Texture,
   UnsignedByteType
 } from 'three'
-import { GRID, HEIGHTS } from '../world/island'
+import { CLOUD_DEPTH, CLOUDS } from '../world/clouds'
+import { GRID, HEIGHTS, WORLD_SIZE } from '../world/island'
 import { seededRandom } from '../world/noise'
 
 const smooth = (t: number) => t * t * (3 - 2 * t)
@@ -106,28 +106,111 @@ export const depthTexture = makeDepthTexture()
 
 let puff: Texture | null = null
 
-/** Soft, lumpy white blob used for clouds, smoke, dust, and fire. */
+/**
+ * Soft, lumpy blob used for clouds, smoke, dust, and fire. Alpha holds its shape. Red and
+ * green hold which way its surface faces, so clouds can be lit from the sun's side.
+ */
 export function puffTexture() {
   if (puff) return puff
   const size = 128
-  const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Smoke and cloud textures need a 2D canvas, which this browser refused')
   const random = seededRandom(303)
+  const billows = tileableNoise(size, 404, 5, 4)
+  const cover = new Float32Array(size * size)
   for (let i = 0; i < 46; i++) {
     const angle = random() * Math.PI * 2
     const reach = random() ** 0.7 * 30
     const x = size / 2 + Math.cos(angle) * reach
     const y = size / 2 + Math.sin(angle) * reach
     const radius = 12 + random() * 20
-    const blob = ctx.createRadialGradient(x, y, 0, x, y, radius)
-    blob.addColorStop(0, 'rgba(255,255,255,0.42)')
-    blob.addColorStop(1, 'rgba(255,255,255,0)')
-    ctx.fillStyle = blob
-    ctx.fillRect(0, 0, size, size)
+    for (let v = Math.max(0, Math.floor(y - radius)); v < Math.min(size, y + radius); v++) {
+      for (let u = Math.max(0, Math.floor(x - radius)); u < Math.min(size, x + radius); u++) {
+        const lit = 0.42 * Math.max(0, 1 - Math.hypot(u - x, v - y) / radius)
+        const at = v * size + u
+        cover[at] += (1 - cover[at]) * lit
+      }
+    }
   }
-  puff = new CanvasTexture(canvas)
+  // Billows eat into the thin edges, which turns a smooth ball into a cauliflower
+  const height = new Float32Array(size * size)
+  for (let i = 0; i < cover.length; i++) {
+    cover[i] = Math.min(1, Math.max(0, cover[i] * 1.18 - (1 - cover[i]) * billows[i] * 0.5))
+    height[i] = Math.sqrt(cover[i]) * 26 + billows[i] * 9 * cover[i]
+  }
+  const data = new Uint8Array(size * size * 4)
+  const at = (x: number, y: number) =>
+    height[Math.min(size - 1, Math.max(0, y)) * size + Math.min(size - 1, Math.max(0, x))]
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) / 2
+      const dy = (at(x, y + 1) - at(x, y - 1)) / 2
+      const length = Math.hypot(dx, dy, 1)
+      const pixel = (y * size + x) * 4
+      data[pixel] = (-dx / length) * 127.5 + 127.5
+      data[pixel + 1] = (-dy / length) * 127.5 + 127.5
+      data[pixel + 2] = 255
+      data[pixel + 3] = cover[y * size + x] * 255
+    }
+  }
+  puff = new DataTexture(data, size, size, RGBAFormat, UnsignedByteType)
+  puff.magFilter = LinearFilter
+  puff.minFilter = LinearMipmapLinearFilter
+  puff.generateMipmaps = true
+  puff.needsUpdate = true
   return puff
 }
+
+let smoke: Texture | null = null
+
+/** The same blob in plain white, for sprites that take their colour from the texture. */
+export function smokeTexture() {
+  if (smoke) return smoke
+  const shape = puffTexture() as DataTexture
+  const data = Uint8Array.from(shape.image.data as Uint8Array, (value, i) =>
+    i % 4 === 3 ? value : 255
+  )
+  smoke = new DataTexture(data, shape.image.width, shape.image.height, RGBAFormat, UnsignedByteType)
+  smoke.magFilter = LinearFilter
+  smoke.minFilter = LinearFilter
+  smoke.needsUpdate = true
+  return smoke
+}
+
+/**
+ * Where fair-weather clouds shade the ground, seen straight down on the whole map. Shaders
+ * shift it along the sun's rays, from the height of the clouds to the ground.
+ */
+function makeCloudMap() {
+  const size = 1024
+  const cells = WORLD_SIZE / size
+  const billows = tileableNoise(size, 505, 48, 3)
+  const shade = new Float32Array(size * size)
+  for (const cloud of CLOUDS) {
+    const wide = (cloud.width * 0.56) / cells
+    const deep = wide * CLOUD_DEPTH
+    const x = (cloud.x / WORLD_SIZE + 0.5) * size
+    const y = (cloud.z / WORLD_SIZE + 0.5) * size
+    for (let v = Math.max(0, Math.floor(y - deep)); v <= Math.min(size - 1, y + deep); v++) {
+      for (let u = Math.max(0, Math.floor(x - wide)); u <= Math.min(size - 1, x + wide); u++) {
+        const at = v * size + u
+        const inside = 1 - ((u - x) / wide) ** 2 - ((v - y) / deep) ** 2
+        const thick = Math.min(1, Math.max(0, inside * 2.4 - billows[at] * 0.7))
+        shade[at] = Math.max(shade[at], thick)
+      }
+    }
+  }
+  const texture = new DataTexture(
+    Uint8Array.from(shade, value => value * 255),
+    size,
+    size,
+    RedFormat,
+    UnsignedByteType
+  )
+  texture.magFilter = LinearFilter
+  texture.minFilter = LinearMipmapLinearFilter
+  texture.generateMipmaps = true
+  texture.unpackAlignment = 1
+  texture.needsUpdate = true
+  return texture
+}
+
+export const cloudMap = makeCloudMap()

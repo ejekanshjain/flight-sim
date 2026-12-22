@@ -12,7 +12,7 @@ import {
 } from 'three'
 import { game } from '../../game/game'
 import { DRAGON } from '../../space/vehicles'
-import { puffTexture } from '../textures'
+import { smokeTexture } from '../textures'
 
 const SKIN = '#efefeb'
 const DARK = '#2a2c30'
@@ -58,7 +58,7 @@ export function DragonModel() {
   const drogues = useRef<Group>(null)
   const mains = useRef<Group>(null)
   const glow = useRef<Mesh>(null)
-  const puff = useMemo(puffTexture, [])
+  const puff = useMemo(smokeTexture, [])
   useFrame(() => {
     const flight = game.space
     if (trunk.current) trunk.current.visible = flight.stack !== 'capsule'

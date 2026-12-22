@@ -1,8 +1,9 @@
 import { Vector3 } from 'three'
 import type { FlightSim } from '../sim/flight-sim'
+import { insideCloud } from '../world/clouds'
 import { heightAt } from '../world/island'
 import { seededRandom } from '../world/noise'
-import { WEATHER } from '../world/weather'
+import { type Conditions, WEATHER } from '../world/weather'
 
 /**
  * A microburst: a column of sinking air that spreads out along the ground. Flying through
@@ -355,7 +356,7 @@ export class Lightning {
       z = focus.z + Math.sin(angle) * reach
     }
     const ground = Math.max(heightAt(x, z), 0)
-    const base = WEATHER.storm.deck?.base ?? 500
+    const base = WEATHER.storm.base
     const toGround = random() < 0.45
     this.strike.set(x, toGround ? ground : base + 300, z)
     const distance = this.strike.distanceTo(focus)
@@ -429,6 +430,26 @@ export class Lightning {
   }
 }
 
+// Gust strength in ordinary cloud and rain, in m/s: below the layer, inside it, and inside a
+// fair-weather cumulus
+const RAIN_GUSTS = 0.45
+const CLOUD_GUSTS = 1.1
+const CUMULUS_GUSTS = 0.8
+// Below this height in metres the bumps ease off, so a parked aircraft stands still
+const SETTLED_AIR = 40
+
+/** Strength of the everyday bumps at a point, in m/s, outside a storm. */
+function bumps(sky: Conditions, x: number, y: number, z: number, height: number) {
+  const inside =
+    sky.cover *
+    smoothstep(sky.base - 80, sky.base + 80, y) *
+    (1 - smoothstep(sky.top - 80, sky.top + 80, y))
+  const below = 1 - smoothstep(sky.top - 80, sky.top + 80, y)
+  const layer = sky.turbulence * (RAIN_GUSTS * below + (CLOUD_GUSTS - RAIN_GUSTS) * inside)
+  const low = 0.25 + 0.75 * Math.min(1, height / SETTLED_AIR)
+  return Math.max(layer * low, CUMULUS_GUSTS * insideCloud(x, y, z))
+}
+
 // Felt jolts: how fast the smoothed load follows, and camera shake per g of sudden change
 const JOLT_SMOOTHING = 3
 const JOLT_SHAKE = 0.35
@@ -444,6 +465,8 @@ export class Storm {
   readonly lightning = new Lightning()
   /** Steady wind from downdrafts and microbursts at the aircraft, without the gusts. */
   readonly shear = new Vector3()
+  /** True while gusts push the aircraft around. */
+  rough = false
   private smoothLoad = 1
 
   /** Clears the gusts and the windshear alert for a new flight. */
@@ -452,22 +475,25 @@ export class Storm {
     this.detector.reset()
     this.shear.set(0, 0, 0)
     this.smoothLoad = 1
+    this.rough = false
   }
 
   /**
-   * Adds the storm's wind at the aircraft to `wind`, advancing the gusts by `dt` seconds.
-   * `cells` is false outside Storm weather, where only a mission's microburst blows.
+   * Adds the rough air at the aircraft to `wind`, advancing the gusts by `dt` seconds: the
+   * bumps in cloud and rain, and in a storm its cells. `burst` is a mission's microburst.
    */
-  addWind(dt: number, sim: FlightSim, cells: boolean, burst: Microburst | null, wind: Vector3) {
+  addWind(dt: number, sim: FlightSim, sky: Conditions, burst: Microburst | null, wind: Vector3) {
     const { x, y, z } = sim.position
     const height = Math.max(sim.altitudeAgl, 0)
     this.shear.set(0, 0, 0)
     let rough = 0
-    if (cells) {
+    if (sky.storm > 0) {
       for (const storm of STORM_CELLS) {
         addMicroburst(storm.burst, x, height, z, this.shear)
         rough = Math.max(rough, cellDepth(storm, x, y, z, true) * CELL_GUSTS)
       }
+      // A storm still building or dying blows with part of its strength
+      this.shear.multiplyScalar(sky.storm)
     }
     if (burst) {
       addMicroburst(burst, x, height, z, this.shear)
@@ -475,8 +501,13 @@ export class Storm {
       rough = Math.max(rough, BURST_GUSTS * (1 - smoothstep(1, 3, r)))
     }
     wind.add(this.shear)
-    if (!cells) return
-    this.turbulence.update(dt, sim.velocity, sim.trueAirspeed, height, STORM_GUSTS + rough)
+    const { storm } = sky
+    const sigma =
+      storm * (STORM_GUSTS + rough) + (storm < 1 ? (1 - storm) * bumps(sky, x, y, z, height) : 0)
+    // Smooth air skips the work, and leaves no trace of the last gust
+    this.rough = sigma > 0.01 || this.turbulence.gust.lengthSq() > 1e-4
+    if (!this.rough) return
+    this.turbulence.update(dt, sim.velocity, sim.trueAirspeed, height, sigma)
     wind.add(this.turbulence.gust)
   }
 

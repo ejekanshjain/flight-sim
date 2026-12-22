@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber'
-import { type ReactNode, useEffect, useMemo, useRef } from 'react'
+import { type ReactNode, useMemo, useRef } from 'react'
 import {
   BufferAttribute,
   BufferGeometry,
@@ -19,7 +19,7 @@ import {
   Vector3
 } from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { game, useGame } from '../game/game'
+import { game } from '../game/game'
 import type { AirlinerShape } from '../sim/aircraft'
 import {
   AIRPORTS,
@@ -36,6 +36,7 @@ import {
 } from '../world/island'
 import { airportBuildings, BAY, buildingMaterials, parkRows } from './airportBuildings'
 import { airportSigns } from './airportSigns'
+import { shadeByClouds } from './cloudShade'
 import { depthBias } from './logDepth'
 import { detailTexture } from './textures'
 
@@ -201,7 +202,7 @@ function pavementMaterial(kind: Pavement, share: number) {
       .replace('#include <color_fragment>', PAVEMENT_COLOR)
   }
   material.customProgramCacheKey = () => `pavement-${kind}-${bias.customProgramCacheKey()}`
-  return material
+  return shadeByClouds(material)
 }
 
 /** A long painted line running the full length of a strip, by its distance from the centre. */
@@ -804,8 +805,6 @@ const LAYER = {
 
 /** Runways, taxiways, aprons, paint, and buildings for every airport on the map. */
 export function Airports() {
-  // Rain darkens the pavement and gives it a sheen
-  const wet = useGame(state => state.weather === 'rain' || state.weather === 'storm')
   const surfaces = useMemo(() => {
     const runways: Patch[] = []
     const crossing: Patch[] = []
@@ -859,12 +858,14 @@ export function Airports() {
       yellow: patchGeometry(yellow)
     }
   }, [])
-  useEffect(() => {
+  // Rain darkens the pavement and gives it a sheen
+  useFrame(() => {
+    const wet = Math.min(1, game.outside.now.rain)
     for (const { material } of surfaces.paved) {
-      material.color.setScalar(wet ? 0.62 : 1)
-      material.roughness = wet ? 0.5 : 0.95
+      material.color.setScalar(1 - 0.38 * wet)
+      material.roughness = 0.95 - 0.5 * wet
     }
-  }, [surfaces, wet])
+  })
   const buildings = useMemo(() => ({ ...airportBuildings(), ...buildingMaterials() }), [])
   const fence = useMemo(() => ({ geometry: fenceGeometry(), material: fenceMaterial() }), [])
   const signs = useMemo(airportSigns, [])

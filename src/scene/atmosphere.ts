@@ -9,7 +9,7 @@ export const HORIZON_COLOR = '#bfd3e2'
 export const ZENITH_COLOR = '#2f6fc0'
 export const SUN_COLOR = '#fff1d6'
 /** Clear-day haze. Weather and cloud raise it. */
-export const FOG_DENSITY = 0.00006
+export const FOG_DENSITY = 0.000046
 
 export const horizon = new Color(HORIZON_COLOR)
 export const zenith = new Color(ZENITH_COLOR)
@@ -30,6 +30,8 @@ export const clearSkyUniform = { value: 1 }
 export const lightLevel = { value: 1 }
 /** Colour of daylight on clouds and smoke: white at midday, warm at sunset, dim at night. */
 export const cloudLight = { value: new Color(1, 1, 1) }
+/** How dark fair-weather clouds make the ground under them, 0 to 1. */
+export const cloudShadow = { value: 0 }
 
 /** GLSL: sky colour for a view direction. Needs `horizonColor` and `zenithColor` uniforms. */
 export const SKY_GLSL = /* glsl */ `

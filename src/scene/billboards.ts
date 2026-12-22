@@ -33,9 +33,20 @@ const VERTEX = /* glsl */ `
   varying float vAlpha;
   varying float vGlow;
   varying float vDistance;
+  // The haze over a sprite, the same all across it: the share of its colour that gets
+  // through, and the colour the haze adds
+  varying float vClear;
+  varying vec3 vHaze;
+  uniform vec3 horizonColor;
+  uniform float fogDensity;
+  ${HAZE_GLSL}
   #ifdef CLOUD_LIGHT
+    // Which way the puff lies from the middle of its cloud
+    attribute vec3 outward;
     uniform vec3 sunDirection;
-    varying vec3 vCenter;
+    varying float vToward;
+    // The sun from the sprite's own axes, and how far the puff is on the cloud's sunny side
+    varying vec3 vSun;
     varying float vSunSide;
   #endif
   ${LOG_DEPTH_VERTEX_PARS}
@@ -45,9 +56,10 @@ const VERTEX = /* glsl */ `
     float s = sin(info.y);
     vec2 corner = vec2(position.x * c - position.y * s, position.x * s + position.y * c);
     #ifdef CLOUD_LIGHT
-      vCenter = center;
-      // From -1 on the side of the puff away from the sun to 1 on the side facing it
-      vSunSide = dot(corner, (viewMatrix * vec4(sunDirection, 0.0)).xy) * 2.0;
+      vToward = pow(max(dot(normalize(center - cameraPosition), sunDirection), 0.0), 7.0);
+      vec3 sunEye = (viewMatrix * vec4(sunDirection, 0.0)).xyz;
+      vSun = vec3(sunEye.x * c + sunEye.y * s, sunEye.y * c - sunEye.x * s, sunEye.z);
+      vSunSide = dot(outward, sunDirection);
     #endif
     eye.xy += corner * info.x;
     vUv = position.xy + 0.5;
@@ -55,6 +67,8 @@ const VERTEX = /* glsl */ `
     vAlpha = info.z;
     vGlow = info.w;
     vDistance = -eye.z;
+    vHaze = applyHaze(vec3(0.0), vDistance);
+    vClear = applyHaze(vec3(1.0), vDistance).g - vHaze.g;
     gl_Position = projectionMatrix * eye;
     ${LOG_DEPTH_VERTEX}
   }
@@ -62,50 +76,56 @@ const VERTEX = /* glsl */ `
 
 const FRAGMENT = /* glsl */ `
   uniform sampler2D map;
-  uniform vec3 horizonColor;
-  uniform float fogDensity;
   uniform vec3 daylight;
   uniform vec2 nearFade;
+  uniform float strength;
   varying vec2 vUv;
   varying vec3 vTint;
   varying float vAlpha;
   varying float vGlow;
   varying float vDistance;
+  varying float vClear;
+  varying vec3 vHaze;
   #ifdef CLOUD_LIGHT
-    uniform vec3 sunDirection;
     uniform vec3 sunColor;
     uniform vec3 sunGlow;
-    varying vec3 vCenter;
+    varying float vToward;
+    varying vec3 vSun;
     varying float vSunSide;
   #endif
-  ${HAZE_GLSL}
   ${LOG_DEPTH_FRAGMENT_PARS}
   void main() {
     ${LOG_DEPTH_FRAGMENT}
-    float alpha = texture2D(map, vUv).a * vAlpha * smoothstep(nearFade.x, nearFade.y, vDistance);
+    vec4 puff = texture2D(map, vUv);
+    float alpha = puff.a * vAlpha * strength * smoothstep(nearFade.x, nearFade.y, vDistance);
     if (alpha < 0.004) discard;
     // Clouds and smoke take the colour of the daylight; fire and flashes make their own
     vec3 lit = vTint * daylight;
     #ifdef CLOUD_LIGHT
       // Puffs high in a cloud are tinted brighter, so the tint tells the top from the base
-      float top = clamp((vTint.g - 0.55) / 0.5, 0.0, 1.0);
-      // Blue-grey undersides in the shade, and tops warmed by a low sun at sunrise and sunset
-      lit *= mix(vec3(0.7, 0.74, 0.82), vec3(1.05), top);
-      // Each puff is brighter on its sunward side, which gives the cloud its volume
-      lit *= 1.0 + vSunSide * 0.16;
-      lit += sunGlow * (0.25 + 0.75 * top) * (0.6 + 0.5 * vSunSide);
+      float top = clamp((vTint.g - 0.5) / 0.6, 0.0, 1.0);
+      // The puff's own surface, and the side of the cloud it is on, turn to or from the sun
+      vec2 slope = puff.rg * 2.0 - 1.0;
+      float facing = dot(vec3(slope, 0.55), vSun);
+      float sunny = clamp(0.4 + facing * 0.34 + vSunSide * 0.3 + (top - 0.5) * 0.5, 0.0, 1.0);
+      sunny *= sunny * (3.0 - 2.0 * sunny);
+      // Shade takes the blue of the sky, and the sunny side a touch of the sun's own colour
+      lit = daylight * mix(vec3(0.5, 0.58, 0.72), vec3(1.24, 1.19, 1.12), sunny);
+      lit += sunGlow * (0.12 + 0.95 * sunny);
       // Silver lining: thin edges glow when the cloud stands between the camera and the sun
-      float toward = max(dot(normalize(vCenter - cameraPosition), sunDirection), 0.0);
-      float edge = 1.0 - texture2D(map, vUv).a;
-      lit += sunColor * pow(toward, 6.0) * (0.15 + 0.7 * edge) * 0.55;
+      lit += sunColor * daylight * vToward * (0.12 + 0.75 * (1.0 - puff.a)) * 0.6;
     #endif
-    gl_FragColor = vec4(mix(applyHaze(lit, vDistance), vTint, vGlow), 1.0);
+    gl_FragColor = vec4(mix(lit * vClear + vHaze, vTint, vGlow), 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     // Premultiplied output: glowing sprites add light and only half hide what is behind them
     gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha * (1.0 - 0.3 * vGlow));
   }
 `
+
+// Corner of the octagon from its middle, as a share of the texture's width. Its flat sides
+// then clear the blob, which reaches 0.453 of the width.
+const SPRITE_REACH = 0.495
 
 /** Per-sprite data for a set of camera-facing sprites. Fill the arrays, then flag them. */
 export type Billboards = {
@@ -121,9 +141,15 @@ export type Billboards = {
 /** Creates buffers for up to `capacity` soft sprites that always face the camera. */
 export function makeBillboards(capacity: number, dynamic: boolean): Billboards {
   const geometry = new InstancedBufferGeometry()
-  const corners = new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0])
+  // An octagon around the blob, which leaves out the empty corners of its texture. Clouds
+  // overlap many deep, so a third less area to fill is a third less work.
+  const corners = new Float32Array(24)
+  for (let i = 0; i < 8; i++) {
+    const angle = ((i + 0.5) * Math.PI) / 4
+    corners.set([Math.cos(angle) * SPRITE_REACH, Math.sin(angle) * SPRITE_REACH, 0], i * 3)
+  }
   geometry.setAttribute('position', new BufferAttribute(corners, 3))
-  geometry.setIndex([0, 1, 2, 0, 2, 3])
+  geometry.setIndex([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7])
   const center = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
   const info = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
   const tint = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
@@ -147,6 +173,7 @@ export function billboardMaterial(fadeFrom: number, fadeTo: number, sunlit = fal
       fogDensity: fogUniform,
       daylight: cloudLight,
       nearFade: { value: new Vector2(fadeFrom, fadeTo) },
+      strength: { value: 1 },
       sunDirection: { value: SUN_DIRECTION },
       sunColor: { value: sunColor },
       sunGlow: { value: sunGlow }

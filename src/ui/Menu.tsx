@@ -1,5 +1,5 @@
 import { type ReactNode, useRef, useState } from 'react'
-import { canUse, game, useGame, WIND_SPEEDS, type WindLevel } from '../game/game'
+import { game, suits, useGame, WIND_SPEEDS, type WindLevel } from '../game/game'
 import { BUTTON_NAMES } from '../game/gamepad'
 import { type AircraftSpec, HANGAR, KNOT, stallSpeed } from '../sim/aircraft'
 import type { CrashReason } from '../sim/flight-sim'
@@ -218,6 +218,11 @@ const WIND_LEVELS: WindLevel[] = ['calm', 'light', 'strong']
 const windLabel = (level: WindLevel) =>
   level === 'calm' ? 'Calm' : `${Math.round(WIND_SPEEDS[level] * KNOTS_PER_MS)} knots`
 
+const ON_OFF = [
+  ['on', 'On'],
+  ['off', 'Off']
+] as const
+
 const FOCUS =
   'outline-none focus-visible:ring-2 focus-visible:ring-amber focus-visible:ring-offset-2 focus-visible:ring-offset-paper'
 
@@ -245,7 +250,7 @@ function Choice<T extends string>(props: {
 }) {
   return (
     <div className="flex items-center gap-3">
-      <span className="w-28 font-bold">{props.label}</span>
+      <span className="w-32 font-bold">{props.label}</span>
       <div className="flex">
         {props.options.map(([option, text]) => (
           <button
@@ -576,6 +581,30 @@ function MenuPadHelp({ lists, back }: { lists: boolean; back: string | null }) {
   )
 }
 
+/** Warns when a picked runway is shorter than the aircraft needs. The pilot may still use it. */
+function RunwayAdvice(props: {
+  spec: AircraftSpec
+  departure: Airport
+  destination: Airport | null
+}) {
+  const { spec, departure, destination } = props
+  const short = [departure, destination].filter(
+    airport => airport !== null && !suits(spec, airport)
+  )
+  if (short.length === 0) return null
+  return (
+    <p
+      role="status"
+      className="border-amber bg-amber/15 mt-3 rounded-sm border-2 px-3 py-2 text-sm"
+    >
+      <strong>Not recommended:</strong> the {spec.label} needs about{' '}
+      {spec.runwayNeeded.toLocaleString('en')} m of runway at full weight.{' '}
+      {short.map(airport => airport?.name).join(' and ')} {short.length > 1 ? 'have' : 'has'} less.
+      You can still fly it.
+    </p>
+  )
+}
+
 /** Start, pause, crash, and arrival screens, styled as a pilot's kneeboard card. */
 export function Menu() {
   const status = useGame(state => state.status)
@@ -756,14 +785,10 @@ export function Menu() {
                             className={`${FOCUS} border-ink bg-paper min-w-0 flex-1 rounded-sm border px-2 py-1.5`}
                           >
                             {AIRPORTS.map(airport => (
-                              <option
-                                key={airport.name}
-                                value={airport.name}
-                                disabled={!canUse(selected, airport)}
-                              >
+                              <option key={airport.name} value={airport.name}>
                                 {airport.name}, {airport.runways[0].length.toLocaleString('en')} m
                                 runway
-                                {canUse(selected, airport) ? '' : ' (too short)'}
+                                {suits(selected, airport) ? '' : ' (short)'}
                               </option>
                             ))}
                           </select>
@@ -776,18 +801,25 @@ export function Menu() {
                             className={`${FOCUS} border-ink bg-paper min-w-0 flex-1 rounded-sm border px-2 py-1.5`}
                           >
                             <option value="">No flight plan</option>
-                            {AIRPORTS.filter(
-                              airport => airport !== departure && canUse(selected, airport)
-                            ).map(airport => (
+                            {AIRPORTS.filter(airport => airport !== departure).map(airport => (
                               <option key={airport.name} value={airport.name}>
                                 {airport.name}, {distanceTo(departure, airport)} NM
+                                {suits(selected, airport) ? '' : ' (short)'}
                               </option>
                             ))}
                           </select>
                         </label>
+                        <RunwayAdvice
+                          spec={selected}
+                          departure={departure}
+                          destination={destination}
+                        />
                       </div>
                     )}
                     <div className="flex flex-col gap-2">
+                      {choosing && (
+                        <Action onClick={game.shuffle}>Random Aircraft and Airport</Action>
+                      )}
                       {status === 'paused' && (
                         <Action primary onClick={game.resume}>
                           Resume Flight
@@ -830,6 +862,9 @@ function ReferenceTabs() {
   const frameCap = useGame(state => state.frameCap)
   const weather = useGame(state => state.weather)
   const time = useGame(state => state.time)
+  const passingTime = useGame(state => state.passingTime)
+  const passingWeather = useGame(state => state.passingWeather)
+  const cameraMotion = useGame(state => state.cameraMotion)
   const controls = useGame(state => state.controls)
   const pad = usePrompts() !== 'keyboard'
   const groups = pad ? PAD_CONTROLS : [...KEYBOARD_CONTROLS, TOUCH_CONTROLS]
@@ -923,6 +958,33 @@ function ReferenceTabs() {
             ]}
             onChange={game.setTime}
           />
+          <Choice
+            label="Day Cycle"
+            value={passingTime ? 'on' : 'off'}
+            options={ON_OFF}
+            onChange={value => game.setPassingTime(value === 'on')}
+          />
+          <Choice
+            label="Weather Cycle"
+            value={passingWeather ? 'on' : 'off'}
+            options={ON_OFF}
+            onChange={value => game.setPassingWeather(value === 'on')}
+          />
+          <p className="text-sm leading-snug opacity-75">
+            In free flight, a full day passes in 48 minutes and the weather changes every few
+            minutes. Each flight starts with the time and weather picked above. Missions keep their
+            own.
+          </p>
+          <Choice
+            label="Camera Motion"
+            value={cameraMotion ? 'on' : 'off'}
+            options={ON_OFF}
+            onChange={value => game.setCameraMotion(value === 'on')}
+          />
+          <p className="text-sm leading-snug opacity-75">
+            The view leans into turns, widens with speed, and shakes near a stall. Turn it off if it
+            makes you queasy.
+          </p>
           <Choice
             label="Sound"
             value={muted ? 'off' : 'on'}

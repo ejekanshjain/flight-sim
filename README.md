@@ -10,13 +10,14 @@ A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.ap
 
 ## What You Can Do
 
-- **Fly free:** pick an aircraft and an airport, then start cold at the stand, lined up on the runway, or already in the air. Add a destination for a flight plan the autopilot can follow.
+- **Fly free:** pick an aircraft and an airport, or let the random button pick both, then start cold at the stand, lined up on the runway, or already in the air. Add a destination for a flight plan the autopilot can follow.
+- **Land where you like:** the menu warns when a runway is shorter than your aircraft needs, but the choice is yours.
 - **Refuel anywhere:** every airport has fuel trucks by its stands. Stop beside one with the parking brake set, and the tanks fill in about 20 seconds.
 - **Fly over living cities:** five cities with their own look, skyscraper downtowns, traffic in the streets, and red beacons on the tall towers at night.
 - **Build a career:** climb from Student Pilot through twelve ranks to Spacecraft Commander, with a checkride for each, and a logbook of your flight time and landings.
 - **Go to space:** launch Falcon 9 by hand, chase the space station down and dock Crew Dragon, then splash down near the islands, or land the booster on a barge.
 - **Take on missions:** 39 missions in eight groups, from step-by-step tutorials to dogfights, sea rescues, and a tower demolition.
-- **Set the conditions:** calm, light, or strong wind. Clear, cloudy, rain, fog, or storm weather. Morning, noon, evening, or night.
+- **Set the conditions:** calm, light, or strong wind. Clear, cloudy, rain, fog, or storm weather. Morning, noon, evening, or night. In free flight they move on from there: a full day passes in 48 minutes, the weather changes every few minutes, and the wind shifts. You can hold the time and the weather still in **Settings**.
 - **Look around:** drag the mouse to circle the aircraft or turn your head in the cockpit, and lock the view on the runway for the turn onto final.
 - **Take pictures:** photo mode freezes the flight, hides the panels, and gives you a free camera.
 
@@ -136,7 +137,7 @@ On a touch screen the right stick turns the vehicle. The left stick slides Drago
 
 ## Flight Model
 
-The simulator works out the forces on the aircraft many times a second, in all six directions of motion. Wings lift and stall, engines spool up and burn fuel, and landing gear compresses on touchdown. Wind and gusts push the aircraft around.
+The simulator works out the forces on the aircraft many times a second, in all six directions of motion. Wings lift and stall, engines spool up and burn fuel, and landing gear compresses on touchdown. Wind and gusts push the aircraft around, and cloud, rain, and storms are bumpy.
 
 The Black Hawk uses its own rotor model. It covers rotor speed, the ground cushion, extra lift as you pick up speed, and autorotation with the engines out. A stability system like the real helicopter's levels it and holds a hover when you let go of the keys.
 

@@ -1,9 +1,9 @@
 import { Color, Vector3 } from 'three'
-import type { TimeOfDay, Weather } from '../game/game'
-import { WEATHER } from '../world/weather'
+import type { Conditions } from '../world/weather'
 import {
   clearSkyUniform,
   cloudLight,
+  cloudShadow,
   FOG_DENSITY,
   fogUniform,
   horizon,
@@ -15,9 +15,9 @@ import {
   zenith
 } from './atmosphere'
 
-/** Light and sky colours for one time of day, in clear weather. */
+/** Light and sky colours at one hour, in clear weather. */
 type Palette = {
-  /** Toward the sun, or the moon at night. x east, y up, z south. */
+  /** Toward the sun. x east, y up, z south. */
   sun: Vector3
   sunColor: Color
   sunIntensity: number
@@ -55,59 +55,165 @@ const palette = (p: {
   glow: new Color(p.glow)
 })
 
-const PALETTES: Record<TimeOfDay, Palette> = {
-  morning: palette({
-    sun: [0.9, 0.38, 0.2],
-    sunColor: '#ffe0b8',
-    sunIntensity: 2.8,
-    sky: '#bfd1ee',
-    ground: '#5f5a4c',
-    ambient: 0.98,
-    horizon: '#d3dbe3',
-    zenith: '#3a72c4',
-    glow: '#8c5a2a',
-    light: 0.9,
-    night: 0
-  }),
-  noon: palette({
-    sun: [0.45, 0.62, 0.43],
-    sunColor: '#fff1d6',
-    sunIntensity: 3,
-    sky: '#c3d8f2',
-    ground: '#6a6450',
-    ambient: 1.05,
-    horizon: '#c2d6e6',
-    zenith: '#2766bc',
-    glow: '#000000',
-    light: 1,
-    night: 0
-  }),
-  evening: palette({
-    sun: [-0.95, 0.15, -0.22],
-    sunColor: '#ffb87c',
-    sunIntensity: 3.1,
-    sky: '#aab4d6',
-    ground: '#57514a',
-    ambient: 1.2,
-    horizon: '#c9c2bb',
-    zenith: '#2f5298',
-    glow: '#c2742a',
-    light: 0.76,
-    night: 0
-  }),
-  night: palette({
-    sun: [-0.35, 0.62, 0.55],
-    sunColor: '#a8bde6',
-    sunIntensity: 0.36,
-    sky: '#2a3a5e',
-    ground: '#0d0e14',
-    ambient: 0.55,
-    horizon: '#121c30',
-    zenith: '#03060f',
-    glow: '#000000',
-    light: 0.13,
-    night: 1
-  })
+// Toward the moon, which stands still through the night
+const MOON = new Vector3(-0.35, 0.62, 0.55).normalize()
+
+const NIGHT = palette({
+  sun: [0, -1, 0],
+  sunColor: '#a8bde6',
+  sunIntensity: 0.55,
+  sky: '#33476f',
+  ground: '#11131b',
+  ambient: 0.95,
+  horizon: '#17243c',
+  zenith: '#050a18',
+  glow: '#000000',
+  light: 0.16,
+  night: 1
+})
+const MIDDAY = palette({
+  sun: [0.45, 0.62, 0.43],
+  sunColor: '#fff0d4',
+  sunIntensity: 3.5,
+  sky: '#b7d2f4',
+  ground: '#6a6450',
+  ambient: 0.95,
+  horizon: '#b3d0e8',
+  zenith: '#1c5ab4',
+  glow: '#000000',
+  light: 1,
+  night: 0
+})
+
+/**
+ * The sky through the day, by the hour it looks like that. Between two hours the light
+ * blends. The sun rises in the east and sets in the west, and the moon takes over the
+ * moment `night` passes one half, when neither gives any light.
+ */
+const DAY: [hour: number, palette: Palette][] = [
+  [0, NIGHT],
+  [4.8, NIGHT],
+  [
+    5.8,
+    palette({
+      sun: [0.97, -0.07, 0.24],
+      sunColor: '#ff9a5c',
+      sunIntensity: 0,
+      sky: '#5a6a98',
+      ground: '#2a2a33',
+      ambient: 0.7,
+      horizon: '#76799a',
+      zenith: '#16275a',
+      glow: '#c2602a',
+      light: 0.36,
+      night: 0.24
+    })
+  ],
+  [
+    6.6,
+    palette({
+      sun: [0.96, 0.13, 0.23],
+      sunColor: '#ffbd86',
+      sunIntensity: 2.7,
+      sky: '#a3afd4',
+      ground: '#55504a',
+      ambient: 0.9,
+      horizon: '#cdbfb8',
+      zenith: '#2c5099',
+      glow: '#b8652a',
+      light: 0.74,
+      night: 0
+    })
+  ],
+  [
+    8,
+    palette({
+      sun: [0.9, 0.38, 0.2],
+      sunColor: '#ffdcae',
+      sunIntensity: 3.3,
+      sky: '#b3caee',
+      ground: '#5f5a4c',
+      ambient: 0.88,
+      horizon: '#c6d5e2',
+      zenith: '#2c66bb',
+      glow: '#7a4d22',
+      light: 0.92,
+      night: 0
+    })
+  ],
+  [12.5, MIDDAY],
+  [15.5, { ...MIDDAY, sun: new Vector3(-0.5, 0.56, 0.24).normalize() }],
+  [
+    18,
+    palette({
+      sun: [-0.95, 0.15, -0.22],
+      sunColor: '#ffae6c',
+      sunIntensity: 3.5,
+      sky: '#a2aed4',
+      ground: '#57514a',
+      ambient: 1,
+      horizon: '#d2bda9',
+      zenith: '#29498f',
+      glow: '#cc6f22',
+      light: 0.78,
+      night: 0
+    })
+  ],
+  [
+    18.9,
+    palette({
+      sun: [-0.96, -0.06, -0.24],
+      sunColor: '#ff8a50',
+      sunIntensity: 0,
+      sky: '#66699a',
+      ground: '#2c2a33',
+      ambient: 0.75,
+      horizon: '#8a7590',
+      zenith: '#1a2759',
+      glow: '#d2602a',
+      light: 0.4,
+      night: 0.24
+    })
+  ],
+  [20, NIGHT],
+  [24, NIGHT]
+]
+
+const day: Palette = { ...NIGHT, sun: new Vector3() }
+for (const name of ['sunColor', 'sky', 'ground', 'horizon', 'zenith', 'glow'] as const) {
+  day[name] = new Color()
+}
+
+/** Blends the sky for an hour from 0 to 24 into `day`. */
+function paletteAt(hour: number) {
+  const after = Math.max(
+    1,
+    DAY.findIndex(([at]) => at >= hour)
+  )
+  const [from, a] = DAY[after - 1]
+  const [to, b] = DAY[after]
+  const share = (hour - from) / (to - from)
+  const mix = (x: number, y: number) => x + (y - x) * share
+  for (const name of ['sunColor', 'sky', 'ground', 'horizon', 'zenith', 'glow'] as const) {
+    day[name].lerpColors(a[name], b[name], share)
+  }
+  for (const name of ['sunIntensity', 'ambient', 'light', 'night'] as const) {
+    day[name] = mix(a[name], b[name])
+  }
+  if (day.night >= 0.5) {
+    // Moonlight fades in from nothing as the moon takes the sun's place
+    day.sun.copy(MOON)
+    day.sunColor.copy(NIGHT.sunColor)
+    day.sunIntensity = NIGHT.sunIntensity * (day.night * 2 - 1)
+  } else {
+    day.sun
+      .copy(a === NIGHT ? b.sun : a.sun)
+      .lerp(b === NIGHT ? a.sun : b.sun, share)
+      .normalize()
+    if (a === NIGHT || b === NIGHT) day.sunIntensity = 0
+  }
+  // The glow of the sun below the horizon is gone by the time the moon takes over
+  day.glow.multiplyScalar(Math.max(0, 1 - day.night * 2))
 }
 
 /** Live lighting values the light components read every frame. */
@@ -140,81 +246,85 @@ const luminance = (color: Color) => color.r * 0.3 + color.g * 0.55 + color.b * 0
 const STORM_TINT = new Color(0.86, 0.97, 0.9)
 // The cold blue-white of a lightning flash
 const FLASH = new Color(0.82, 0.86, 1)
-/** Gives a grey the storm's green cast in Storm weather. */
-const tinted = (color: Color, storm: boolean) => (storm ? color.multiply(STORM_TINT) : color)
+const tint = new Color()
+/** Gives a grey as much of the storm's green cast as there is of a storm. */
+const tinted = (color: Color, storm: number) =>
+  color.multiply(tint.setScalar(1).lerp(STORM_TINT, storm))
 // Inside a storm cell the cloud is dark and dense
 const CELL_GREY = new Color(0.11, 0.125, 0.12)
 
 /**
- * Sets the shared sky, haze, and light values for the time of day, the weather, and the
- * camera height: under an overcast deck the light goes dull, inside it the view whites out,
- * and above it the sun shines again. In a storm, `flash` (0 to about 1) is the lightning
- * lighting the scene, and `cell` (0 to 1) how deep the camera is inside a storm cell.
+ * Sets the shared sky, haze, and light values for the hour, the weather, and the camera
+ * height: under an overcast deck the light goes dull, inside it the view whites out, and
+ * above it the sun shines again. `cumulus` (0 to 1) is how deep the camera is inside a
+ * fair-weather cloud. In a storm, `flash` (0 to about 1) is the lightning lighting the
+ * scene, and `cell` (0 to 1) how deep the camera is inside a storm cell.
  */
 export function updateEnvironment(
-  time: TimeOfDay,
-  weather: Weather,
+  hour: number,
+  conditions: Conditions,
   eyeHeight: number,
+  cumulus = 0,
   flash = 0,
   cell = 0
 ) {
-  const day = PALETTES[time]
-  const conditions = WEATHER[weather]
-  const deck = conditions.deck
-  const storm = weather === 'storm'
+  paletteAt(hour)
+  const { base, top, cover, storm, fog, gloom } = conditions
   // How far into or under the deck the camera is, with soft edges so nothing pops
-  const under = deck ? 1 - smoothstep(deck.top - 40, deck.top + 40, eyeHeight) : 0
-  const inside = deck
-    ? smoothstep(deck.base - 40, deck.base + 40, eyeHeight) *
-      (1 - smoothstep(deck.top - 40, deck.top + 40, eyeHeight))
-    : 0
-  const misty = weather === 'fog' ? 1 : 0
-  const dull = Math.max(under, misty, cell)
+  const under = cover * (1 - smoothstep(top - 40, top + 40, eyeHeight))
+  const inside =
+    cover *
+    smoothstep(base - 40, base + 40, eyeHeight) *
+    (1 - smoothstep(top - 40, top + 40, eyeHeight))
+  const dull = Math.min(1, Math.max(under + fog, cell))
+  const mix = (a: number, b: number) => a + (b - a) * storm
 
   SUN_DIRECTION.copy(day.sun)
   sunColor.copy(day.sunColor)
   sunGlow.copy(day.glow).multiplyScalar(1 - dull)
   nightUniform.value = day.night
   clearSkyUniform.value = 1 - dull
+  // A low sun reaches in under the clouds, and moonlight is too weak for shadows to show
+  cloudShadow.value =
+    0.62 * (1 - dull) * smoothstep(0.08, 0.35, day.sun.y) * Math.max(0, 1 - day.night * 2)
 
   // Overcast skies turn grey at the brightness of the clear sky, darker in rain and storms
-  const gloom = storm ? 0.42 : weather === 'rain' ? 0.62 : weather === 'fog' ? 0.95 : 0.8
   tinted(grey.setScalar(luminance(day.horizon) * gloom), storm)
   horizon.copy(day.horizon).lerp(grey, dull)
   tinted(grey.setScalar(luminance(day.zenith) * gloom * 1.1), storm)
   zenith.copy(day.zenith).lerp(grey, dull)
   // Inside the cloud everything fades to the cloud's own colour, darker in a storm
-  cloud.setScalar(Math.min(0.92, luminance(day.horizon) * (storm ? 0.55 : 1.05)))
-  horizon.lerp(tinted(cloud, storm), inside)
+  cloud.setScalar(Math.min(0.92, luminance(day.horizon) * mix(1.05, 0.55)))
+  horizon.lerp(tinted(cloud, storm), Math.max(inside, cumulus * 0.85))
   horizon.lerp(cloud.copy(CELL_GREY).multiplyScalar(day.light + 0.1), cell)
+  // Cloud hides the whole sky, so no darker band may show between it and the horizon
+  zenith.lerp(horizon, Math.max(inside, cumulus * 0.85))
 
-  let density = FOG_DENSITY
-  if (weather === 'fog') density = densityFor(conditions.visibility)
-  else if (deck) {
-    const below = densityFor(conditions.visibility)
-    density = below * under + FOG_DENSITY * (1 - under)
-    density += (densityFor(70) - density) * inside
-  }
+  // Clear air thins with height, so the view opens up as you climb
+  const clear = FOG_DENSITY * (1 - 0.35 * smoothstep(200, 4500, eyeHeight))
+  let density = clear + (densityFor(conditions.visibility) - clear) * Math.min(1, under + fog)
+  density += (densityFor(110) - density) * inside
+  density += (densityFor(160) - density) * cumulus * 0.8
   // Rain and cloud inside a storm cell close in to a few hundred metres
   density += (densityFor(450) - density) * cell
   fogUniform.value = density
 
   // A storm keeps less of the daylight than an ordinary overcast
-  const shade = 1 - (storm ? 0.93 : 0.85) * dull
+  const shade = 1 - mix(0.85, 0.93) * dull
   environment.sunIntensity = day.sunIntensity * shade
   environment.sky.copy(day.sky).lerp(tinted(grey.setScalar(luminance(day.sky)), storm), dull)
   environment.ground.copy(day.ground)
-  environment.ambient = day.ambient * (1 - (storm ? 0.45 : 0.25) * dull)
+  environment.ambient = day.ambient * (1 + mix(0.5, -0.2) * dull)
   environment.overcast = dull
-  environment.inCloud = Math.max(inside, cell)
+  environment.inCloud = Math.max(inside, cell, cumulus)
   environment.rain = conditions.rain
-  environment.raining = conditions.rain > 0 && (!deck || eyeHeight < deck.top)
+  environment.raining = conditions.rain > 0.02 && eyeHeight < top
 
-  lightLevel.value = day.light * (1 - (storm ? 0.55 : 0.3) * dull)
+  lightLevel.value = day.light * (1 - mix(0.3, 0.55) * dull)
   cloudLight.value.copy(day.sunColor).lerp(grey.setScalar(1), 0.55 + 0.35 * dull)
   // Moonlight leaves clouds only a little paler than the night sky
   const moonlit = 1 - 0.55 * day.night
-  cloudLight.value.multiplyScalar(day.light * moonlit * (1 - (storm ? 0.5 : 0.25) * dull))
+  cloudLight.value.multiplyScalar(day.light * moonlit * (1 - mix(0.25, 0.5) * dull))
 
   if (flash <= 0.001) return
   // Lightning lights the sky, the cloud, and everything under it for a moment

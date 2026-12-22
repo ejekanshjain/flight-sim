@@ -3,8 +3,50 @@ import type { FlightSim } from '../sim/flight-sim'
 /** What the player should hear: the aircraft in flight, only the crash, or nothing. */
 export type SoundMode = 'flying' | 'crashed' | 'silent'
 
-/** Synthesised engine, wind, stall horn, tyre chirp, and crash sounds. */
+/** Another aircraft close enough to hear. */
+export type Passing = {
+  /** Metres away, and m/s it closes in, negative once it has passed. */
+  distance: number
+  closing: number
+  /** -1 on the left to 1 on the right. */
+  side: number
+}
+
+/** What shapes the sound besides the aircraft itself. */
+export type Surroundings = {
+  /** Heard from the cockpit, where the hull muffles the engines and the wind. */
+  cockpit: boolean
+  /** 0 in the dry, 1 in rain, more in a downpour. */
+  rain: number
+  /** Rolling on grass rather than pavement. */
+  rough: boolean
+  passing: Passing | null
+}
+
+/** One steady sound: `level` is its volume and `filter` shapes its tone. */
+type Layer = { level: GainNode; filter: BiquadFilterNode }
+
+const SPEED_OF_SOUND = 343
+// Other aircraft are silent beyond this many metres
+export const EARSHOT = 3500
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
+
+/**
+ * Synthesised sound: engines, wind, the stall horn, tyres, landing gear, flaps, switches,
+ * rain, other aircraft, and crashes.
+ */
 export class Sound {
+  /** Everything outside the hull, which the cockpit muffles. */
+  private hull: Layer | null = null
+  private tyres: Layer | null = null
+  private rain: Layer | null = null
+  private flyby: (Layer & { pan: StereoPannerNode; whine: OscillatorNode }) | null = null
+  private motor: (Layer & { hum: OscillatorNode }) | null = null
+  // Where the flaps and gear were last frame, to hear them move
+  private flaps = 0
+  private gear = 1
+  private gearMoving = false
+  private last = 0
   private context: AudioContext | null = null
   private master: GainNode | null = null
   private noise: AudioBuffer | null = null
@@ -34,11 +76,14 @@ export class Sound {
     master.gain.value = 0
     master.connect(context.destination)
 
+    const hull = this.layer(context, 'lowpass', 20_000, master)
+    hull.level.gain.value = 1
+
     const engineFilter = context.createBiquadFilter()
     engineFilter.type = 'lowpass'
     const engineGain = context.createGain()
     engineGain.gain.value = 0
-    engineFilter.connect(engineGain).connect(master)
+    engineFilter.connect(engineGain).connect(hull.filter)
     const engine = context.createOscillator()
     engine.type = 'sawtooth'
     const engineSub = context.createOscillator()
@@ -61,7 +106,7 @@ export class Sound {
     windFilter.Q.value = 0.4
     const windGain = context.createGain()
     windGain.gain.value = 0
-    wind.connect(windFilter).connect(windGain).connect(master)
+    wind.connect(windFilter).connect(windGain).connect(hull.filter)
     wind.start()
 
     const horn = context.createOscillator()
@@ -94,6 +139,36 @@ export class Sound {
     hiss.connect(hissFilter).connect(hissGain).connect(master)
     hiss.start(0, 0.7)
 
+    // Tyres rolling, rain on the windshield, and an aircraft going past, all cut from the noise
+    const noisy = (offset: number, layer: Layer) => {
+      const source = context.createBufferSource()
+      source.buffer = noise
+      source.loop = true
+      source.connect(layer.filter)
+      source.start(0, offset)
+      return layer
+    }
+    this.hull = hull
+    this.tyres = noisy(0.3, this.layer(context, 'lowpass', 120, master))
+    this.rain = noisy(1.1, this.layer(context, 'highpass', 1700, master))
+    const pan = context.createStereoPanner()
+    pan.connect(hull.filter)
+    const flyby = noisy(1.6, this.layer(context, 'lowpass', 600, pan))
+    const whine = context.createOscillator()
+    whine.type = 'triangle'
+    const whineLevel = context.createGain()
+    whineLevel.gain.value = 0.12
+    whine.connect(whineLevel).connect(flyby.filter)
+    whine.start()
+    this.flyby = { ...flyby, pan, whine }
+    // The electric and hydraulic motors behind the flaps and the landing gear
+    const motor = this.layer(context, 'lowpass', 900, master)
+    const hum = context.createOscillator()
+    hum.type = 'sawtooth'
+    hum.connect(motor.filter)
+    hum.start()
+    this.motor = { ...motor, hum }
+
     Object.assign(this, {
       rocketFilter,
       rocketGain,
@@ -110,8 +185,31 @@ export class Sound {
     })
   }
 
-  /** Matches the continuous sounds to the aircraft. */
-  update(sim: FlightSim, mode: SoundMode) {
+  /** A filter and a volume, silent until it is turned up, playing into `output`. */
+  private layer(
+    context: AudioContext,
+    type: BiquadFilterType,
+    hz: number,
+    output: AudioNode
+  ): Layer {
+    const filter = context.createBiquadFilter()
+    filter.type = type
+    filter.frequency.value = hz
+    const level = context.createGain()
+    level.gain.value = 0
+    filter.connect(level).connect(output)
+    return { level, filter }
+  }
+
+  /** Forgets where the flaps and gear were, so a new flight starts without their motors. */
+  settle(sim: FlightSim) {
+    this.flaps = sim.flapPosition
+    this.gear = sim.gearPosition
+    this.gearMoving = false
+  }
+
+  /** Matches the continuous sounds to the aircraft and what surrounds it. */
+  update(sim: FlightSim, mode: SoundMode, around: Surroundings) {
     const { context, master, engine, engineSub, engineFilter, engineGain, windGain, hornGain } =
       this
     if (!context || !master || !engine || !engineSub || !engineFilter) return
@@ -166,13 +264,61 @@ export class Sound {
       engineFilter.frequency.setTargetAtTime(180 + rpm * 0.3, now, 0.05)
       engineGain?.gain.setTargetAtTime(turning ? 0.04 + 0.1 * sim.enginePower : 0, now, 0.1)
     }
-    // Rushing air, plus the roar of the exhaust on a jet
-    const air = Math.min(0.25, (sim.indicatedAirspeed / 70) ** 2 * 0.15)
+    // Rushing air, louder around lowered gear and flaps, plus the roar of the exhaust on a jet
+    const gearOut = sim.spec.retractableGear ? sim.gearPosition * 0.45 : 0
+    const drag = 1 + gearOut + sim.flapPosition * 0.3
+    const air = Math.min(0.25, (sim.indicatedAirspeed / 70) ** 2 * 0.15) * drag
     const roar = jet && turning ? 0.04 + 0.22 * sim.enginePower + (sim.afterburner ? 0.25 : 0) : 0
     windGain?.gain.setTargetAtTime(flying ? air + roar : 0, now, 0.2)
     hornGain?.gain.setTargetAtTime(flying && sim.stallWarning ? 0.09 : 0, now, 0.03)
     this.rocketGain?.gain.setTargetAtTime(0, now, 0.1)
     this.hissGain?.gain.setTargetAtTime(0, now, 0.05)
+    this.updateSurroundings(sim, flying, around, now)
+  }
+
+  /** The hull, the tyres, the rain, the motors, and any aircraft going past. */
+  private updateSurroundings(sim: FlightSim, flying: boolean, around: Surroundings, now: number) {
+    const { hull, tyres, rain, flyby, motor } = this
+    if (!hull || !tyres || !rain || !flyby || !motor) return
+    const { cockpit } = around
+    const speed = sim.groundSpeed
+    hull.filter.frequency.setTargetAtTime(cockpit ? 900 : 20_000, now, 0.06)
+    // The muffled engines keep their weight in the cockpit
+    hull.level.gain.setTargetAtTime(cockpit ? 0.85 : 1, now, 0.06)
+
+    const rolling = flying && sim.onGround && speed > 0.5
+    const rumble = Math.min(0.5, speed / 110) * (around.rough ? 1.5 : 1) * (cockpit ? 1.2 : 0.8)
+    tyres.level.gain.setTargetAtTime(rolling ? rumble : 0, now, 0.08)
+    tyres.filter.frequency.setTargetAtTime((around.rough ? 70 : 100) + speed * 1.6, now, 0.1)
+
+    // Speed drives the drops harder against the windshield
+    const drops = around.rain * (cockpit ? 0.05 + Math.min(0.07, speed / 1500) : 0.03)
+    rain.level.gain.setTargetAtTime(flying ? drops : 0, now, 0.4)
+
+    const { passing } = around
+    if (passing && flying) {
+      const near = clamp(1 - passing.distance / EARSHOT, 0, 1)
+      // An approaching engine sounds higher, and drops as it goes by
+      const pitch = SPEED_OF_SOUND / (SPEED_OF_SOUND - clamp(passing.closing, -250, 250))
+      flyby.level.gain.setTargetAtTime(near ** 3 * 0.35, now, 0.1)
+      flyby.filter.frequency.setTargetAtTime((250 + 900 * near) * pitch, now, 0.1)
+      flyby.whine.frequency.setTargetAtTime(420 * pitch, now, 0.1)
+      flyby.pan.pan.setTargetAtTime(clamp(passing.side, -1, 1) * 0.8, now, 0.1)
+    } else flyby.level.gain.setTargetAtTime(0, now, 0.2)
+
+    // The motors run while the flaps or gear move, and the gear locks with a clunk
+    const elapsed = now - this.last
+    this.last = now
+    if (elapsed <= 0) return
+    const flapsMoving = Math.abs(sim.flapPosition - this.flaps) / elapsed > 0.002
+    const gearMoving = Math.abs(sim.gearPosition - this.gear) / elapsed > 0.002
+    this.flaps = sim.flapPosition
+    this.gear = sim.gearPosition
+    if (flying && this.gearMoving && !gearMoving) this.clunk(0.55)
+    this.gearMoving = gearMoving
+    motor.hum.frequency.setTargetAtTime(gearMoving ? 92 : 148, now, 0.08)
+    const loud = (cockpit ? 1 : 0.5) * (gearMoving ? 0.07 : 0.035)
+    motor.level.gain.setTargetAtTime(flying && (gearMoving || flapsMoving) ? loud : 0, now, 0.07)
   }
 
   /**
@@ -190,6 +336,11 @@ export class Sound {
     engineGain?.gain.setTargetAtTime(0, now, 0.1)
     hornGain?.gain.setTargetAtTime(0, now, 0.03)
     windGain?.gain.setTargetAtTime(Math.min(0.3, sound.rush * 0.3), now, 0.2)
+    this.hull?.filter.frequency.setTargetAtTime(20_000, now, 0.06)
+    this.hull?.level.gain.setTargetAtTime(1, now, 0.06)
+    for (const layer of [this.tyres, this.rain, this.flyby, this.motor]) {
+      layer?.level.gain.setTargetAtTime(0, now, 0.1)
+    }
     rocketFilter.frequency.setTargetAtTime(140 + 700 * sound.air, now, 0.2)
     rocketGain?.gain.setTargetAtTime(sound.roar * (0.18 + 0.5 * sound.air), now, 0.1)
     hissGain?.gain.setTargetAtTime(Math.min(1, sound.hiss) * 0.06, now, 0.04)
@@ -213,9 +364,30 @@ export class Sound {
     speechSynthesis.speak(utterance)
   }
 
-  /** Short squeal of a tyre touching the runway. */
+  /** The snap of a cockpit switch or lever. */
+  click() {
+    this.burst('bandpass', 3200, 1500, 0.35, 0.035)
+  }
+
+  /** A short chirp that confirms something was hooked up, set down, or loaded. */
   chirp() {
     this.burst('highpass', 2400, 2400, 0.6, 0.18)
+  }
+
+  /**
+   * Tyres meeting the runway at `sink` m/s: a light squeal for a smooth landing, and a louder
+   * one with a thud through the airframe for a hard one.
+   */
+  touchdown(sink: number) {
+    const hard = clamp(sink / 4, 0, 1)
+    this.burst(
+      'highpass',
+      2700 - 900 * hard,
+      2300 - 900 * hard,
+      0.22 + 0.4 * hard,
+      0.12 + 0.2 * hard
+    )
+    if (hard > 0.15) this.burst('lowpass', 260, 45, 0.9 * hard, 0.3 + 0.3 * hard)
   }
 
   /** Deep blast for a crash on land, or a wash of spray for a crash at sea. */

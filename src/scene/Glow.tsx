@@ -78,25 +78,50 @@ class GlowPass extends UnrealBloomPass {
   }
 }
 
-/** The step that turns the frame into screen colours, adding the glow to it first. */
-class GlowOutputPass extends OutputPass {
-  constructor(glow: Texture) {
+// The film look, worked out on the finished screen colours: deeper contrast, richer muted
+// colours, cool shadows against warm highlights, slightly darker corners, and a grain too
+// fine to see that keeps a clear sky from showing bands
+const GRADE = /* glsl */ `
+  vec3 graded = gl_FragColor.rgb;
+  graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.3);
+  float bright = dot(graded, vec3(0.3, 0.59, 0.11));
+  float vivid = max(graded.r, max(graded.g, graded.b)) - min(graded.r, min(graded.g, graded.b));
+  graded = mix(vec3(bright), graded, 1.0 + 0.24 * (1.0 - vivid));
+  graded += (bright - 0.45) * vec3(0.03, 0.008, -0.03);
+  vec2 corner = vUv - 0.5;
+  graded *= 1.0 - dot(corner, corner) * 0.26;
+  graded += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+  gl_FragColor.rgb = graded;
+`
+
+/**
+ * The step that turns the frame into screen colours: it adds the glow to the frame first, if
+ * there is one, and grades the result.
+ */
+class FinalPass extends OutputPass {
+  constructor(glow: Texture | null) {
     super()
-    const plain = this.material.fragmentShader
-    const glowing = plain
-      .replace(
+    const replace = (from: string, to: string) => {
+      const { fragmentShader } = this.material
+      if (!fragmentShader.includes(from)) {
+        throw new Error('The output shader has changed, so the frame cannot be graded')
+      }
+      this.material.fragmentShader = fragmentShader.replace(from, to)
+    }
+    if (glow) {
+      replace(
         'uniform sampler2D tDiffuse;',
         'uniform sampler2D tDiffuse;\nuniform sampler2D tGlow;'
       )
-      .replace(
+      replace(
         'gl_FragColor = texture2D( tDiffuse, vUv );',
         'gl_FragColor = texture2D( tDiffuse, vUv ) + texture2D( tGlow, vUv );'
       )
-    if (!glowing.includes('tGlow, vUv')) {
-      throw new Error('The output shader has changed, so the glow cannot be added to the frame')
+      this.uniforms.tGlow = { value: glow }
     }
-    this.material.fragmentShader = glowing
-    this.uniforms.tGlow = { value: glow }
+    const { fragmentShader } = this.material
+    const end = fragmentShader.lastIndexOf('}')
+    this.material.fragmentShader = `${fragmentShader.slice(0, end)}${GRADE}}`
   }
 }
 
@@ -119,7 +144,7 @@ export function Output({ glow }: { glow: boolean }) {
     // Nothing reads the depth back, so it is never copied out of the multisampled buffer
     frame.resolveDepthBuffer = false
     const bloom = glow ? new GlowPass(new Vector2(1, 1), STRENGTH, RADIUS, THRESHOLD) : null
-    const output = bloom ? new GlowOutputPass(bloom.texture) : new OutputPass()
+    const output = new FinalPass(bloom?.texture ?? null)
     output.renderToScreen = true
     return { frame, bloom, output }
   }, [glow])

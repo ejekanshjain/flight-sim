@@ -25,7 +25,7 @@ import {
 } from './logDepth'
 import { detailTexture } from './textures'
 
-const DECK = WEATHER.storm.deck ?? { base: 420, top: 1900 }
+const DECK = WEATHER.storm
 // Towers and rain shafts see through the haze this much farther than other things, as a
 // cumulonimbus stands out on the horizon from tens of kilometres away
 const CLEARER = 0.35
@@ -142,6 +142,7 @@ const SHAFT_FRAGMENT = /* glsl */ `
   uniform vec3 daylight;
   uniform vec3 horizonColor;
   uniform float fogDensity;
+  uniform float strength;
   varying vec3 vWorld;
   varying vec3 vNormal;
   ${LOG_DEPTH_FRAGMENT_PARS}
@@ -161,7 +162,7 @@ const SHAFT_FRAGMENT = /* glsl */ `
     // Dark curtains stand out against the horizon farther than the general haze reaches
     float haze = 1.0 - exp(-pow(fogDensity * distance, 2.0));
     vec3 color = mix(daylight * 0.3, horizonColor, haze);
-    gl_FragColor = vec4(color, min(1.0, alpha) * (1.0 - haze * 0.6));
+    gl_FragColor = vec4(color, min(1.0, alpha) * strength * (1.0 - haze * 0.6));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -195,7 +196,8 @@ function buildShafts() {
       base: { value: DECK.base },
       daylight: cloudLight,
       horizonColor: { value: horizon },
-      fogDensity: { value: fogUniform.value * CLEARER }
+      fogDensity: { value: fogUniform.value * CLEARER },
+      strength: { value: 1 }
     },
     vertexShader: SHAFT_VERTEX,
     fragmentShader: SHAFT_FRAGMENT,
@@ -306,9 +308,9 @@ function Bolt() {
   return <primitive object={bolt} />
 }
 
-/** Storm cells and lightning, shown in Storm weather. */
+/** Storm cells and lightning, shown while a storm builds, holds, or dies away. */
 export function Storm() {
-  const storm = useGame(state => state.weather === 'storm')
+  const storm = useGame(state => state.skies.includes('storm'))
   return storm ? <StormCells /> : null
 }
 
@@ -329,7 +331,12 @@ function StormCells() {
     const rain = (shafts.material as ShaderMaterial).uniforms
     rain.time.value = clock.elapsedTime
     rain.fogDensity.value = fogUniform.value * CLEARER
-    ;(towers.material as ShaderMaterial).uniforms.fogDensity.value = fogUniform.value * CLEARER
+    const cloud = (towers.material as ShaderMaterial).uniforms
+    cloud.fogDensity.value = fogUniform.value * CLEARER
+    // The cells build up and die away with the weather cycle
+    const { storm } = game.outside.now
+    rain.strength.value = storm
+    cloud.strength.value = storm
   })
   return (
     <>

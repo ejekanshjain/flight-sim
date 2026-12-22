@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Vector3 } from 'three'
-import { game, promptsFor, useGame, WIND_FROM, WIND_SPEEDS } from '../game/game'
+import { game, promptsFor, useGame, type Weather } from '../game/game'
 import { runwayFocus } from '../game/look'
 import { buttonsFor, promptText } from '../game/prompts'
 import type { AircraftSpec } from '../sim/aircraft'
@@ -400,7 +400,6 @@ function Readouts({ compact }: { compact: boolean }) {
   const load = useRef<HTMLSpanElement>(null)
   const wind = useRef<HTMLSpanElement>(null)
   const frames = useRef<HTMLSpanElement>(null)
-  const windLevel = useGame(state => state.wind)
   useTelemetry(
     useCallback((sim: FlightSim) => {
       setText(airspeed.current, String(Math.round(sim.indicatedAirspeed * KNOTS_PER_MS)))
@@ -426,17 +425,17 @@ function Readouts({ compact }: { compact: boolean }) {
       const feet = Math.max(0, sim.altitudeAgl - sim.spec.restHeight) * FEET_PER_METRE
       setText(height.current, `${Math.round(feet / 10) * 10} ft`)
       setText(load.current, `${sim.gLoad.toFixed(1)} g`)
+      // Rounded to 10° as a control tower gives it, with north as 360
+      const blowing = Math.round(game.windSpeed * KNOTS_PER_MS)
+      const from = Math.round(game.windFrom / 10) * 10 || 360
+      setText(
+        wind.current,
+        blowing === 0 ? 'Calm' : `${String(from).padStart(3, '0')}° at ${blowing} kt`
+      )
       // Rounded to 5 so the figure does not flicker
       setText(frames.current, `${Math.round(game.frameRate / 5) * 5} fps`)
     }, [])
   )
-  useEffect(() => {
-    const knots = Math.round(WIND_SPEEDS[windLevel] * KNOTS_PER_MS)
-    setText(
-      wind.current,
-      knots === 0 ? 'Calm' : `${String(WIND_FROM).padStart(3, '0')}° at ${knots} kt`
-    )
-  }, [windLevel])
   return (
     <div className="flex flex-col items-center gap-1">
       <div
@@ -714,8 +713,18 @@ function switches(sim: FlightSim, controls: Controls) {
     handedOver: game.pilot.handedOver,
     waypoint: game.nav.active,
     autopilot: autopilot.on,
-    autothrottle: autothrottle.on
+    autothrottle: autothrottle.on,
+    weather: game.getState().skies[1]
   }
+}
+
+/** Announces the weather that has started to move in. */
+const WEATHER_NOTICES: Record<Weather, string> = {
+  clear: 'The sky is clearing',
+  cloudy: 'Low cloud is moving in',
+  rain: 'Rain is moving in',
+  fog: 'Fog is forming',
+  storm: 'A thunderstorm is building. Keep clear of the dark towers'
 }
 
 /** Takeoff steps before the first flight, landing steps when low and slowing down or back on the ground. */
@@ -1114,7 +1123,7 @@ function Notices({ spec }: { spec: AircraftSpec }) {
           notice = now.autothrottle
             ? 'Autothrottle on: set the speed with [W] and [S]'
             : 'Autothrottle off'
-        }
+        } else if (now.weather !== was.weather) notice = WEATHER_NOTICES[now.weather]
         if (notice) {
           setText(box.current, promptText(notice, promptsFor(game.getState())))
           box.current.hidden = false

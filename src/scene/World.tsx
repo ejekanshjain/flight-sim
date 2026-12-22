@@ -10,6 +10,7 @@ import {
   type DirectionalLight,
   type HemisphereLight,
   IcosahedronGeometry,
+  InstancedBufferAttribute,
   InstancedMesh,
   type Material,
   Matrix4,
@@ -25,6 +26,7 @@ import {
 } from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { game, useGame } from '../game/game'
+import { CLOUD_DEPTH, CLOUDS, type Cloud } from '../world/clouds'
 import { CELL, GRID, groundColor, HEIGHTS, heightAt, WORLD_SIZE } from '../world/island'
 import { buildLandCover, MAX_SLOPE } from '../world/landcover'
 import { seededRandom } from '../world/noise'
@@ -44,6 +46,7 @@ import {
   zenith
 } from './atmosphere'
 import { billboardMaterial, makeBillboards } from './billboards'
+import { CLOUD_SHADE_GLSL, cloudShadeUniforms, shadeByClouds } from './cloudShade'
 import { disposeAll } from './dispose'
 import { environment } from './environment'
 import {
@@ -124,6 +127,8 @@ const SKY_FRAGMENT = /* glsl */ `
       float disc = smoothstep(0.99962, 0.99985, sun);
       color += clearSky * sunColor * (disc * 9.0 + pow(sun, 900.0) * 1.2 + pow(sun, 200.0) * 0.35 + pow(sun, 18.0) * 0.08);
     } else {
+      // The moon and the stars come out as the last of the dusk goes
+      float dark = night * 2.0 - 1.0;
       // Moon: a gibbous globe with grey seas, and a pale glow around it
       vec3 right = normalize(cross(sunDirection, vec3(0.0, 1.0, 0.0)));
       vec3 above = cross(right, sunDirection);
@@ -134,9 +139,9 @@ const SKY_FRAGMENT = /* glsl */ `
         float lit = smoothstep(-0.08, 0.3, dot(globe, normalize(vec3(0.62, 0.3, 0.72))));
         float seas = textureLod(detailMap, face * 0.21 + 0.4, 0.0).a;
         vec3 moon = vec3(1.0, 0.98, 0.92) * (0.62 + 0.5 * smoothstep(0.3, 0.7, seas)) * (0.03 + 0.97 * lit);
-        color = mix(color, moon * 1.15, clearSky * (1.0 - smoothstep(0.86, 1.0, rim)));
+        color = mix(color, moon * 1.15, dark * clearSky * (1.0 - smoothstep(0.86, 1.0, rim)));
       }
-      color += clearSky * sunColor * (pow(sun, 700.0) * 0.22 + pow(sun, 40.0) * 0.05);
+      color += dark * clearSky * sunColor * (pow(sun, 700.0) * 0.22 + pow(sun, 40.0) * 0.05);
       // Stars: bright ones and faint ones, thicker along the Milky Way, fainter in the haze
       float offBand = dot(direction, vec3(0.42, 0.44, -0.79));
       float band = exp(-offBand * offBand * 16.0);
@@ -146,7 +151,7 @@ const SKY_FRAGMENT = /* glsl */ `
       vec3 starLight = mix(vec3(1.0, 0.86, 0.72), vec3(0.78, 0.87, 1.0), bright.y) * bright.x * 1.5;
       starLight += vec3(0.86, 0.9, 1.0) * faint.x * 0.5;
       starLight += vec3(0.5, 0.56, 0.72) * band * (0.25 + 0.75 * dust) * 0.045;
-      color += starLight * clearSky * (1.0 - cirrus * 0.8) * smoothstep(0.02, 0.3, up);
+      color += starLight * dark * clearSky * (1.0 - cirrus * 0.8) * smoothstep(0.02, 0.3, up);
     }
     gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
@@ -237,6 +242,8 @@ export function Lights() {
 const TERRAIN_REGIONS = 8
 // Regions whose nearest edge is farther than this are drawn at half detail
 const TERRAIN_DETAIL_RANGE = 7000
+// Height counts for this much more than distance, as a hill's outline hardly shows from above
+const TERRAIN_HEIGHT_SHARE = 2.5
 const FOREST_REGIONS = 24
 // Trees farther than this from the camera are smaller than a pixel, and the canopy painted
 // on the ground stands in for them
@@ -621,7 +628,7 @@ function terrainMaterial() {
       .replace('#include <roughnessmap_fragment>', TERRAIN_ROUGHNESS)
       .replace('#include <normal_fragment_maps>', TERRAIN_BUMPS)
   }
-  return material
+  return shadeByClouds(material)
 }
 
 export function Terrain() {
@@ -648,7 +655,9 @@ export function Terrain() {
       if (!centre) continue
       const distance = Math.hypot(
         Math.max(Math.abs(camera.position.x - centre.x) - reach, 0),
-        Math.max(Math.abs(camera.position.z - centre.z) - reach, 0)
+        Math.max(Math.abs(camera.position.z - centre.z) - reach, 0),
+        // From high up even the ground right below is far away
+        camera.position.y * TERRAIN_HEIGHT_SHARE
       )
       near.visible = distance < TERRAIN_DETAIL_RANGE
       far.visible = !near.visible
@@ -660,11 +669,11 @@ export function Terrain() {
     material.needsUpdate = true
   }, [material, detailed])
   // Rain soaks the ground: darker, with a little sheen
-  const wet = useGame(state => state.weather === 'rain' || state.weather === 'storm')
-  useEffect(() => {
-    material.color.setScalar(wet ? 0.72 : 1)
-    material.roughness = wet ? 0.7 : 0.96
-  }, [material, wet])
+  useFrame(() => {
+    const wet = Math.min(1, game.outside.now.rain)
+    material.color.setScalar(1 - 0.28 * wet)
+    material.roughness = 0.96 - 0.26 * wet
+  })
   return regions.map(({ near, far }) => (
     <Fragment key={near.uuid}>
       <primitive object={near} />
@@ -697,7 +706,9 @@ const SEA_FRAGMENT = /* glsl */ `
   uniform float worldSize;
   uniform float grid;
   uniform float maxDepth;
+  uniform float clearSky;
   varying vec3 vWorld;
+  ${CLOUD_SHADE_GLSL}
   ${SKY_GLSL}
   ${HAZE_GLSL}
   ${LOG_DEPTH_FRAGMENT_PARS}
@@ -708,14 +719,21 @@ const SEA_FRAGMENT = /* glsl */ `
     vec3 view = toCamera / distance;
     vec2 p = vWorld.xz;
 
-    // Three layers of ripples drifting in different directions
-    vec4 swell = texture2D(detailMap, p * 0.0021 + time * vec2(0.004, 0.0025));
-    vec4 chop = texture2D(detailMap, p * 0.011 - time * vec2(0.012, 0.007));
-    vec4 fine = texture2D(detailMap, p * 0.06 + time * vec2(-0.03, 0.045));
-    vec2 ripple = (swell.rg * 2.0 - 1.0) * 0.55 + (chop.rg * 2.0 - 1.0) * 0.45 + (fine.rg * 2.0 - 1.0) * 0.3;
-    vec3 normal = normalize(vec3(ripple.x * 0.2, 1.0, ripple.y * 0.2));
+    // Ripples at three sizes, each layer turned against the others so that together they
+    // never repeat in a way the eye can follow. Far off they blend into a rougher sheen.
+    vec2 turned = vec2(p.x * 0.83 + p.y * 0.56, p.y * 0.83 - p.x * 0.56);
+    vec2 skewed = vec2(p.x * 0.38 - p.y * 0.92, p.y * 0.38 + p.x * 0.92);
+    vec4 swell = texture2D(detailMap, turned * 0.0017 + time * vec2(0.004, 0.0025));
+    vec4 chop = texture2D(detailMap, p * 0.0093 - time * vec2(0.012, 0.007));
+    vec4 fine = texture2D(detailMap, skewed * 0.053 + time * vec2(-0.03, 0.045));
     // Slow patches kilometres across, where the water runs rougher or a different blue
-    vec4 patches = texture2D(detailMap, p * 0.00013 + time * 0.0002);
+    vec4 patches = texture2D(detailMap, skewed * 0.00011 + time * 0.0002);
+    float far = smoothstep(1500.0, 9000.0, distance);
+    float wind = 0.55 + 0.9 * smoothstep(0.25, 0.75, patches.b);
+    vec2 ripple = (swell.rg * 2.0 - 1.0) * 0.5 * (1.0 - 0.75 * far) + (chop.rg * 2.0 - 1.0) * 0.5 * (1.0 - 0.6 * far) + (fine.rg * 2.0 - 1.0) * 0.34;
+    ripple *= wind;
+    vec3 normal = normalize(vec3(ripple.x * 0.2, 1.0, ripple.y * 0.2));
+    float shade = cloudShade(vWorld);
 
     // One depth texel per terrain grid corner
     vec2 depthUv = (p / worldSize + 0.5) * (grid / (grid + 1.0)) + 0.5 / (grid + 1.0);
@@ -723,9 +741,12 @@ const SEA_FRAGMENT = /* glsl */ `
     float depth = stored * stored * maxDepth;
 
     // Pale turquoise over the sand, then teal, then deep blue that varies from patch to patch
-    vec3 deep = mix(vec3(0.007, 0.05, 0.135), vec3(0.012, 0.09, 0.165), patches.a) * (0.82 + 0.36 * patches.b);
-    vec3 body = mix(vec3(0.08, 0.38, 0.34), vec3(0.02, 0.21, 0.29), 1.0 - exp(-depth / 3.0));
+    vec3 deep = mix(vec3(0.004, 0.038, 0.105), vec3(0.008, 0.075, 0.145), patches.a) * (0.8 + 0.4 * patches.b);
+    vec3 body = mix(vec3(0.085, 0.42, 0.37), vec3(0.018, 0.22, 0.3), 1.0 - exp(-depth / 3.0));
     body = mix(body, deep, 1.0 - exp(-depth / 13.0)) * lightLevel;
+    // Light shining through the crests, brightest where they stand up toward you
+    body += vec3(0.0, 0.03, 0.032) * lightLevel * smoothstep(0.45, 0.9, swell.b * 0.5 + chop.b * 0.5) * (1.0 - far);
+    body *= 0.45 + 0.55 * shade;
     float fresnel = 0.02 + 0.98 * pow(clamp(1.0 - dot(normal, view), 0.0, 1.0), 5.0);
     vec3 reflected = reflect(-view, normal);
     reflected.y = abs(reflected.y);
@@ -733,7 +754,9 @@ const SEA_FRAGMENT = /* glsl */ `
     // Sun glitter: separate glints off the ripples, in a path toward the sun or the moon
     float glint = max(dot(reflected, sunDirection), 0.0);
     float facet = smoothstep(0.3, 0.75, fine.b);
-    color += sunColor * (pow(glint, 520.0) * (0.6 + 2.6 * facet) + pow(glint, 40.0) * 0.1 * facet) * mix(1.0, 0.4, night);
+    // Far off the glints run together into a broad, shimmering sheen
+    float sparkle = pow(glint, mix(520.0, 130.0, far)) * mix(0.6 + 2.6 * facet, 0.9 + 0.5 * facet, far);
+    color += sunColor * shade * clearSky * (sparkle + pow(glint, 28.0) * 0.12 * (0.4 + facet)) * mix(1.0, 0.4, night);
 
     // Whitecaps fleck the rougher patches of open water, close enough to tell apart
     float caps = smoothstep(0.7, 0.8, chop.b * 0.5 + swell.a * 0.3 + fine.a * 0.2) * smoothstep(0.5, 0.78, patches.b);
@@ -773,7 +796,9 @@ export function Sea() {
           night: nightUniform,
           worldSize: { value: WORLD_SIZE },
           grid: { value: GRID },
-          maxDepth: { value: MAX_DEPTH }
+          maxDepth: { value: MAX_DEPTH },
+          clearSky: clearSkyUniform,
+          ...cloudShadeUniforms
         },
         vertexShader: SEA_VERTEX,
         fragmentShader: SEA_FRAGMENT,
@@ -912,7 +937,7 @@ type Forest = { near: InstancedMesh; far: InstancedMesh }
  */
 function buildTrees(): Forest[] {
   const random = seededRandom(8)
-  const material = new MeshLambertMaterial({ vertexColors: true })
+  const material = shadeByClouds(new MeshLambertMaterial({ vertexColors: true }), true)
   const shapes = {
     pine: { near: pineGeometry(), far: farPineGeometry() },
     broadleaf: { near: broadleafGeometry(), far: farBroadleafGeometry() }
@@ -982,7 +1007,7 @@ const SHRUB_RANGE = 4000
  */
 function buildUndergrowth() {
   const random = seededRandom(13)
-  const material = new MeshLambertMaterial({ vertexColors: true })
+  const material = shadeByClouds(new MeshLambertMaterial({ vertexColors: true }), true)
   // One lump of leaves, sitting on the ground
   const centre = new Vector3(0, 0.5, 0)
   const shape = tinted(leafLump(0.5, centre, centre, seededRandom(6)), LEAF, 0.45)
@@ -1083,42 +1108,61 @@ export function Trees() {
   )
 }
 
-/** Cumulus clouds as soft sprites. Full clouds are more numerous, puffier, and sunlit. */
+/** Cumulus clouds as soft sprites. Full clouds have more puffs, lit from the sun's side. */
 function buildClouds(full: boolean) {
-  const random = seededRandom(21)
-  const puffs: { x: number; y: number; z: number; size: number; shade: number }[] = []
-  for (let cloud = 0; cloud < (full ? 460 : 340); cloud++) {
-    const centerX = (random() - 0.5) * WORLD_SIZE
-    const centerZ = (random() - 0.5) * WORLD_SIZE
-    const base = 1650 + random() * 800
-    const width = 500 + random() * 1000
-    const tall = width * (0.28 + random() * 0.2)
-    const count = Math.round((14 + width / 55) * (full ? 1.4 : 1))
-    const cloudPuffs = []
-    for (let i = 0; i < count; i++) {
+  const random = seededRandom(22)
+  const puffs: { x: number; y: number; z: number; size: number; lift: number; cloud: Cloud }[] = []
+  for (const cloud of CLOUDS) {
+    const { width, tall } = cloud
+    // A cloud is a cluster of rising heads, the tallest near its middle
+    const heads = Array.from({ length: full ? 3 + Math.round(width / 330) : 2 }, () => {
       const angle = random() * Math.PI * 2
-      const reach = Math.sqrt(random())
-      // Cumulus shape: a flat base with a dome on top
+      const reach = random() * 0.62
+      return { x: Math.cos(angle) * reach, z: Math.sin(angle) * reach, high: 1 - reach * 0.75 }
+    })
+    const count = Math.round((12 + width / 60) * (full ? 1.15 : 1))
+    const parts: typeof puffs = []
+    for (let i = 0; i < count; i++) {
+      const head = heads[i % heads.length]
+      const angle = random() * Math.PI * 2
+      const reach = Math.sqrt(random()) * (1 - Math.hypot(head.x, head.z) * 0.7)
+      // Each head is a dome that stands on the cloud's flat base
       const dome = 1 - reach * reach
-      const lift = random() ** 1.4 * dome
-      cloudPuffs.push({
-        x: centerX + Math.cos(angle) * reach * width * 0.5,
-        y: base + lift * tall,
-        z: centerZ + Math.sin(angle) * reach * width * 0.32,
-        size: (230 + random() * 260) * (0.6 + 0.4 * dome),
-        shade: 0.25 + 0.75 * lift
+      const lift = random() ** 1.1 * dome * head.high
+      const x = head.x * 0.7 + Math.cos(angle) * reach * 0.62
+      const z = head.z * 0.7 + Math.sin(angle) * reach * 0.62
+      parts.push({
+        x: cloud.x + x * width * 0.5,
+        y: cloud.base + lift * tall,
+        z: cloud.z + z * width * 0.5 * CLOUD_DEPTH,
+        size: (0.2 + random() * 0.16) * (0.75 + 0.35 * dome) * (width + 260),
+        lift,
+        cloud
       })
     }
     // Lower, darker puffs draw first so the bright tops sit on them
-    puffs.push(...cloudPuffs.sort((a, b) => a.y - b.y))
+    puffs.push(...parts.sort((a, b) => a.y - b.y))
   }
   const sprites = makeBillboards(puffs.length, false)
+  const outward = new Float32Array(puffs.length * 3)
+  const from = new Vector3()
   puffs.forEach((puff, i) => {
-    const brightness = 0.52 + 0.6 * puff.shade + random() * 0.06
+    const { cloud } = puff
+    const brightness = 0.55 + 0.6 * puff.lift + random() * 0.05
     sprites.center.setXYZ(i, puff.x, puff.y, puff.z)
-    sprites.info.setXYZW(i, puff.size, random() * Math.PI * 2, 0.85, 0)
+    sprites.info.setXYZW(i, puff.size, random() * Math.PI * 2, 0.9, 0)
     sprites.tint.setXYZ(i, brightness * 0.95, brightness * 0.98, brightness * 1.03)
+    from
+      .set(
+        (puff.x - cloud.x) / cloud.width,
+        ((puff.y - cloud.base) / cloud.tall - 0.3) * 0.7,
+        (puff.z - cloud.z) / cloud.width
+      )
+      .multiplyScalar(2)
+      .clampLength(0, 1)
+      .toArray(outward, i * 3)
   })
+  sprites.geometry.setAttribute('outward', new InstancedBufferAttribute(outward, 3))
   const mesh = new Mesh(sprites.geometry, billboardMaterial(30, 260, full))
   mesh.frustumCulled = false
   mesh.renderOrder = 2
@@ -1136,5 +1180,10 @@ export function Clouds() {
     },
     [clouds]
   )
+  // Under a whole overcast layer no fair-weather cloud can be seen
+  useFrame(({ camera }) => {
+    const { cover, top } = game.outside.now
+    clouds.visible = cover < 1 || camera.position.y > top - 40
+  })
   return <primitive object={clouds} />
 }

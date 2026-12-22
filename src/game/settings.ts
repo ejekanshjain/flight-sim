@@ -89,6 +89,11 @@ export type Settings = {
   coach: boolean
   map: 'small' | 'large' | 'hidden'
   camera: 'chase' | 'cockpit'
+  /** The camera leans, shakes, and falls back with the aircraft. */
+  cameraMotion: boolean
+  /** In free flight the sun moves and the weather changes as you fly. */
+  passingTime: boolean
+  passingWeather: boolean
   graphics: Graphics
   frameCap: FrameCap
   /** Which controls help and steps name. Auto follows whether a controller is connected. */
@@ -107,6 +112,9 @@ export const DEFAULT_SETTINGS: Settings = {
   coach: true,
   map: 'small',
   camera: 'chase',
+  cameraMotion: true,
+  passingTime: true,
+  passingWeather: true,
   graphics: GRAPHICS_PRESETS.high,
   frameCap: 'capped',
   controls: 'auto',
@@ -123,6 +131,10 @@ const OLD_COACH_KEY = 'island-flyer-coach'
 function oneOf<T>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback
 }
+
+/** True when the device asks apps for less motion. */
+const prefersStillness = () =>
+  typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 function readGraphics(stored: unknown): Graphics {
   const value = (stored ?? {}) as Partial<Graphics>
@@ -155,6 +167,9 @@ export function loadSettings(): Settings {
       coach: oneOf(stored.coach, [true, false], oldCoach ? oldCoach !== 'off' : defaults.coach),
       map: oneOf(stored.map, ['small', 'large', 'hidden'], defaults.map),
       camera: oneOf(stored.camera, ['chase', 'cockpit'], defaults.camera),
+      cameraMotion: oneOf(stored.cameraMotion, [true, false], !prefersStillness()),
+      passingTime: oneOf(stored.passingTime, [true, false], defaults.passingTime),
+      passingWeather: oneOf(stored.passingWeather, [true, false], defaults.passingWeather),
       graphics: readGraphics(stored.graphics),
       frameCap: oneOf(
         // Older saves kept the cap as on or off

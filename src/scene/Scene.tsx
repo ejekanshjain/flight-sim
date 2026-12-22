@@ -14,6 +14,7 @@ import { DemolitionSite } from './Demolition'
 import { Effects } from './Effects'
 import { Output } from './Glow'
 import { Helipads } from './Helipads'
+import { Overflights, VapourCone } from './HighAir'
 import { reversedDepth } from './logDepth'
 import { MissionGates } from './MissionGates'
 import { AircraftLights, LandingLight, TownLights } from './NightLights'
@@ -26,7 +27,7 @@ import { Storm } from './Storm'
 import { LaunchComplex, SpaceShips } from './space/LaunchSite'
 import { SpaceScene } from './space/SpaceScene'
 import { TrafficAircraft } from './Traffic'
-import { CloudDeck, Environment, Rain } from './Weather'
+import { CloudDeck, Environment, Rain, Wisps } from './Weather'
 import { Clouds, Lights, Sea, Sky, Terrain, Trees } from './World'
 
 /** Steps the flight model before anything else reads it this frame. */
@@ -152,12 +153,15 @@ export function Scene() {
         <Boats />
         <Balloons />
         <Birds />
+        <Overflights />
         <Clouds />
         <CloudDeck />
+        <Wisps />
         <Rain />
         <Storm />
         <TrafficAircraft />
         <Aircraft />
+        <VapourCone />
         <Effects />
       </group>
       {(glow || reversed) && <Output glow={glow} />}

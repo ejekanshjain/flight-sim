@@ -12,6 +12,7 @@ import {
   ISLAND_GROUND,
   RANGE
 } from '../world/island'
+import { WEATHER } from '../world/weather'
 import { Bombs, bombAdvice } from './bombs'
 import { landingAdvice } from './coach'
 import { findCollision } from './collision'
@@ -943,7 +944,7 @@ test('a crew on the autopilot who adds full power at the WINDSHEAR call passes S
   const wind = new Vector3()
   const blow = (dt: number) => {
     wind.set(-Math.sin(60 * DEGREE) * 4, 0, Math.cos(60 * DEGREE) * 4)
-    storm.addWind(dt, sim, true, mission.microburst ?? null, wind)
+    storm.addWind(dt, sim, WEATHER.storm, mission.microburst ?? null, wind)
   }
   blow(0)
   const flapNotch = start.flapNotch ?? 0
