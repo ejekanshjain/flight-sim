@@ -1,3 +1,5 @@
+import { AIRLINE_IDS, type AirlineChoice } from '../sim/airlines'
+
 /** Graphics choices. A preset sets them all; changing one by hand makes the preset Custom. */
 export type Graphics = {
   preset: GraphicsPreset
@@ -100,6 +102,8 @@ export type Settings = {
   controls: ControlsChoice
   /** Free flight choices: aircraft id and airport codes. */
   aircraft: string
+  /** The colours commercial airliners fly in. */
+  airline: AirlineChoice
   departure: string
   destination: string | null
 }
@@ -119,6 +123,7 @@ export const DEFAULT_SETTINGS: Settings = {
   frameCap: 'capped',
   controls: 'auto',
   aircraft: 'c172',
+  airline: 'random',
   departure: 'CBI',
   destination: null
 }
@@ -179,6 +184,7 @@ export function loadSettings(): Settings {
       ),
       controls: oneOf(stored.controls, ['auto', 'keyboard', 'ps5', 'xbox'], defaults.controls),
       aircraft: typeof stored.aircraft === 'string' ? stored.aircraft : defaults.aircraft,
+      airline: oneOf(stored.airline, ['random', ...AIRLINE_IDS], defaults.airline),
       departure: typeof stored.departure === 'string' ? stored.departure : defaults.departure,
       destination: typeof stored.destination === 'string' ? stored.destination : null
     }

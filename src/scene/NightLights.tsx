@@ -83,11 +83,18 @@ function playerLayout(spec: AircraftSpec): LightLayout {
   const [left, right] = spec.wingtips.map(tip => tip.clone().setY(tip.y + lift))
   const tailZ = Math.max(...spec.hullPoints.map(point => point.position.z))
   const topY = Math.max(...spec.hullPoints.map(point => point.position.y))
+  // An airliner's beacon sits on its back, which is lower than the tip of its fin
+  const backY =
+    shape.type === 'airliner'
+      ? shape.hump
+        ? shape.hump.centreY + shape.hump.radius
+        : shape.radius * shape.tall
+      : topY
   return {
     left,
     right,
     tail: new Vector3(0, topY * 0.5, tailZ),
-    top: new Vector3(0, topY, 0)
+    top: new Vector3(0, backY, 0)
   }
 }
 

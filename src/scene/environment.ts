@@ -5,6 +5,7 @@ import {
   cloudLight,
   cloudShadow,
   FOG_DENSITY,
+  farGroundLight,
   fogUniform,
   horizon,
   lightLevel,
@@ -61,10 +62,10 @@ const MOON = new Vector3(-0.35, 0.62, 0.55).normalize()
 const NIGHT = palette({
   sun: [0, -1, 0],
   sunColor: '#a8bde6',
-  sunIntensity: 0.55,
-  sky: '#33476f',
-  ground: '#11131b',
-  ambient: 0.95,
+  sunIntensity: 0.85,
+  sky: '#3a5080',
+  ground: '#141822',
+  ambient: 1.25,
   horizon: '#17243c',
   zenith: '#050a18',
   glow: '#000000',
@@ -77,7 +78,7 @@ const MIDDAY = palette({
   sunIntensity: 3.5,
   sky: '#b7d2f4',
   ground: '#6a6450',
-  ambient: 0.95,
+  ambient: 1.05,
   horizon: '#b3d0e8',
   zenith: '#1c5ab4',
   glow: '#000000',
@@ -117,7 +118,7 @@ const DAY: [hour: number, palette: Palette][] = [
       sunIntensity: 2.7,
       sky: '#a3afd4',
       ground: '#55504a',
-      ambient: 0.9,
+      ambient: 1.3,
       horizon: '#cdbfb8',
       zenith: '#2c5099',
       glow: '#b8652a',
@@ -133,7 +134,7 @@ const DAY: [hour: number, palette: Palette][] = [
       sunIntensity: 3.3,
       sky: '#b3caee',
       ground: '#5f5a4c',
-      ambient: 0.88,
+      ambient: 1.1,
       horizon: '#c6d5e2',
       zenith: '#2c66bb',
       glow: '#7a4d22',
@@ -151,7 +152,7 @@ const DAY: [hour: number, palette: Palette][] = [
       sunIntensity: 3.5,
       sky: '#a2aed4',
       ground: '#57514a',
-      ambient: 1,
+      ambient: 1.55,
       horizon: '#d2bda9',
       zenith: '#29498f',
       glow: '#cc6f22',
@@ -241,6 +242,9 @@ const densityFor = (metres: number) => 1.9 / metres
 
 const grey = new Color()
 const cloud = new Color()
+// Sodium and halogen lamps on an airport's masts, and the pale concrete they light
+const FLOODLIGHT = new Color('#ffe0b4')
+const FLOODLIT_GROUND = new Color('#8d7a60')
 const luminance = (color: Color) => color.r * 0.3 + color.g * 0.55 + color.b * 0.15
 // Storm light has a grey-green cast
 const STORM_TINT = new Color(0.86, 0.97, 0.9)
@@ -258,7 +262,8 @@ const CELL_GREY = new Color(0.11, 0.125, 0.12)
  * height: under an overcast deck the light goes dull, inside it the view whites out, and
  * above it the sun shines again. `cumulus` (0 to 1) is how deep the camera is inside a
  * fair-weather cloud. In a storm, `flash` (0 to about 1) is the lightning lighting the
- * scene, and `cell` (0 to 1) how deep the camera is inside a storm cell.
+ * scene, and `cell` (0 to 1) how deep the camera is inside a storm cell. `floodlit` (0 to 1)
+ * is how near the aircraft stands to the floodlights of an apron, which shine at night.
  */
 export function updateEnvironment(
   hour: number,
@@ -266,7 +271,8 @@ export function updateEnvironment(
   eyeHeight: number,
   cumulus = 0,
   flash = 0,
-  cell = 0
+  cell = 0,
+  floodlit = 0
 ) {
   paletteAt(hour)
   const { base, top, cover, storm, fog, gloom } = conditions
@@ -297,8 +303,9 @@ export function updateEnvironment(
   cloud.setScalar(Math.min(0.92, luminance(day.horizon) * mix(1.05, 0.55)))
   horizon.lerp(tinted(cloud, storm), Math.max(inside, cumulus * 0.85))
   horizon.lerp(cloud.copy(CELL_GREY).multiplyScalar(day.light + 0.1), cell)
-  // Cloud hides the whole sky, so no darker band may show between it and the horizon
-  zenith.lerp(horizon, Math.max(inside, cumulus * 0.85))
+  // Cloud and fog hide the whole sky, so no darker band may show between it and the horizon,
+  // nor pale hills against it
+  zenith.lerp(horizon, Math.max(inside, cumulus * 0.85, Math.min(1, fog)))
 
   // Clear air thins with height, so the view opens up as you climb
   const clear = FOG_DENSITY * (1 - 0.35 * smoothstep(200, 4500, eyeHeight))
@@ -315,6 +322,12 @@ export function updateEnvironment(
   environment.sky.copy(day.sky).lerp(tinted(grey.setScalar(luminance(day.sky)), storm), dull)
   environment.ground.copy(day.ground)
   environment.ambient = day.ambient * (1 + mix(0.5, -0.2) * dull)
+  const lamps = floodlit * day.night
+  const moonlit = luminance(environment.sky) * environment.ambient
+  environment.sky.lerp(FLOODLIGHT, lamps * 0.75)
+  environment.ground.lerp(FLOODLIT_GROUND, lamps * 0.75)
+  environment.ambient += lamps * 0.2
+  farGroundLight.value = moonlit / (luminance(environment.sky) * environment.ambient)
   environment.overcast = dull
   environment.inCloud = Math.max(inside, cell, cumulus)
   environment.rain = conditions.rain
@@ -323,8 +336,8 @@ export function updateEnvironment(
   lightLevel.value = day.light * (1 - mix(0.3, 0.55) * dull)
   cloudLight.value.copy(day.sunColor).lerp(grey.setScalar(1), 0.55 + 0.35 * dull)
   // Moonlight leaves clouds only a little paler than the night sky
-  const moonlit = 1 - 0.55 * day.night
-  cloudLight.value.multiplyScalar(day.light * moonlit * (1 - mix(0.25, 0.5) * dull))
+  const dimmed = 1 - 0.55 * day.night
+  cloudLight.value.multiplyScalar(day.light * dimmed * (1 - mix(0.25, 0.5) * dull))
 
   if (flash <= 0.001) return
   // Lightning lights the sky, the cloud, and everything under it for a moment

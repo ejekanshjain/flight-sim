@@ -6,15 +6,19 @@ import {
   CanvasTexture,
   Color,
   ConeGeometry,
+  CustomBlending,
   DataTexture,
   DoubleSide,
+  DstColorFactor,
   type Group,
   LinearFilter,
   LinearMipmapLinearFilter,
   MeshLambertMaterial,
   MeshStandardMaterial,
+  OneFactor,
   type Quaternion,
   RepeatWrapping,
+  ShaderMaterial,
   SRGBColorSpace,
   Vector3
 } from 'three'
@@ -34,10 +38,12 @@ import {
   type Strip,
   toStrip
 } from '../world/island'
-import { airportBuildings, BAY, buildingMaterials, parkRows } from './airportBuildings'
+import { airportBuildings, apronMasts, BAY, buildingMaterials, parkRows } from './airportBuildings'
 import { airportSigns } from './airportSigns'
+import { nightUniform } from './atmosphere'
 import { shadeByClouds } from './cloudShade'
 import { depthBias } from './logDepth'
+import { shiny } from './reflections'
 import { detailTexture } from './textures'
 
 const QUARTER_TURN = Math.PI / 2
@@ -136,7 +142,7 @@ const PAVEMENT_COLOR = /* glsl */ `
     // Lines thinner than a pixel fade out instead of shimmering
     float sharp = 1.0 - smoothstep(250.0, 1100.0, span);
     #if defined(PAVED_RUNWAY)
-      vec3 tone = mix(${glsl('#3a3c3f')}, ${glsl('#56585b')}, wide.a * 0.55 + fine.b * 0.45);
+      vec3 tone = mix(${glsl('#47494c')}, ${glsl('#626467')}, wide.a * 0.55 + fine.b * 0.45);
       // Paving lanes laid at different times, with a seam between each pair
       float lane = (strip.x + strip.z) / 7.5;
       tone *= 0.93 + 0.14 * paveHash(vec2(floor(lane), 3.0));
@@ -248,6 +254,58 @@ function lineOverlays(patches: Patch[], lines: (width: number) => Line[]) {
     texture.needsUpdate = true
     return { geometry, texture, width }
   })
+}
+
+/**
+ * Pools of light on the aprons under their floodlight masts, which come up at dusk. Each is
+ * a square on the ground that brightens whatever is drawn beneath it, so slabs, stains, and
+ * paint all show in the light.
+ */
+function floodlightPools() {
+  const pools = AIRPORTS.flatMap(airport =>
+    apronMasts(airport).map(({ x, z, height, apron }) => {
+      const { along, across } = toStrip(apron, x, z)
+      // The lamps lean out over the apron
+      const wide = height * 7.5
+      const inward = across - Math.sign(across) * wide * 0.24
+      return mark(apron, airport.elevation + 0.16, along, inward, wide, wide)
+    })
+  )
+  const material = new ShaderMaterial({
+    uniforms: { night: nightUniform },
+    vertexShader: /* glsl */ `
+      attribute vec4 strip;
+      varying vec2 vSpot;
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      void main() {
+        vSpot = strip.xy / strip.zw;
+        #include <begin_vertex>
+        #include <project_vertex>
+        #include <logdepthbuf_vertex>
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float night;
+      varying vec2 vSpot;
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
+      void main() {
+        #include <logdepthbuf_fragment>
+        float away = dot(vSpot, vSpot);
+        float pool = pow(max(1.0 - away, 0.0), 2.0) / (1.0 + away * 5.0);
+        gl_FragColor = vec4(vec3(5.4, 4.5, 3.2) * pool * night, 1.0);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    // The light multiplies the ground under it: ground + ground x light
+    blending: CustomBlending,
+    blendSrc: DstColorFactor,
+    blendDst: OneFactor,
+    ...depthBias(LAYER.numbers)
+  })
+  return { geometry: patchGeometry(pools), material }
 }
 
 const LINE_TEXTURE_SIZE = 512
@@ -666,6 +724,13 @@ function RunwayWindsock({ airport }: { airport: Airport }) {
 }
 
 const BRIDGE_HEIGHT = 4.4
+// Paint shared by every passenger bridge
+const BRIDGE = {
+  wall: new MeshStandardMaterial({ color: '#d3d7d9', roughness: 0.55, metalness: 0.15 }),
+  trim: new MeshStandardMaterial({ color: '#a3abb0', roughness: 0.5, metalness: 0.2 }),
+  steel: new MeshStandardMaterial({ color: '#5c6367', roughness: 0.6, metalness: 0.4 }),
+  glass: shiny(new MeshStandardMaterial({ color: '#1b2831', roughness: 0.12, metalness: 0.6 }))
+}
 const door = new Vector3()
 
 /** World position of the forward left door of an airliner, written into `out`. */
@@ -723,23 +788,35 @@ function JetBridge({ stand, base, terminal }: { stand: Stand; base: number; term
   return (
     <>
       <group ref={arm} position={pivot}>
-        <mesh position={[0, 0, 0.5]}>
+        {/* A closed tunnel with a band of windows along both sides, stretched to reach the door */}
+        <mesh position={[0, 0, 0.5]} castShadow receiveShadow material={BRIDGE.wall}>
           <boxGeometry args={[2.4, 2.5, 1]} />
-          <meshStandardMaterial color="#c9ced1" roughness={0.6} />
+        </mesh>
+        <mesh position={[0, 0.25, 0.5]} material={BRIDGE.glass}>
+          <boxGeometry args={[2.44, 0.85, 0.96]} />
+        </mesh>
+        <mesh position={[0, 1.32, 0.5]} castShadow material={BRIDGE.trim}>
+          <boxGeometry args={[2.7, 0.18, 1]} />
+        </mesh>
+        <mesh position={[0, -1.32, 0.5]} material={BRIDGE.steel}>
+          <boxGeometry args={[1.8, 0.3, 1]} />
         </mesh>
       </group>
-      <mesh position={pivot}>
-        <cylinderGeometry args={[2.3, 2.3, 3, 12]} />
-        <meshStandardMaterial color="#aab1b5" roughness={0.6} />
+      <mesh position={pivot} castShadow material={BRIDGE.wall}>
+        <cylinderGeometry args={[2.3, 2.3, 3, 24]} />
+      </mesh>
+      <mesh position={[pivot.x, pivot.y + 0.25, pivot.z]} material={BRIDGE.glass}>
+        <cylinderGeometry args={[2.33, 2.33, 0.85, 24, 1, true]} />
       </mesh>
       <group ref={cab}>
-        <mesh>
+        <mesh castShadow material={BRIDGE.trim}>
           <boxGeometry args={[3.2, 2.7, 3.2]} />
-          <meshStandardMaterial color="#aab1b5" roughness={0.6} />
         </mesh>
-        <mesh position-y={-BRIDGE_HEIGHT / 2 - 0.6}>
-          <cylinderGeometry args={[0.25, 0.25, BRIDGE_HEIGHT - 1, 6]} />
-          <meshStandardMaterial color="#5c6367" roughness={0.7} />
+        <mesh position-y={0.25} material={BRIDGE.glass}>
+          <boxGeometry args={[3.24, 0.8, 2.6]} />
+        </mesh>
+        <mesh position-y={-BRIDGE_HEIGHT / 2 - 0.6} material={BRIDGE.steel}>
+          <cylinderGeometry args={[0.25, 0.25, BRIDGE_HEIGHT - 1, 10]} />
         </mesh>
       </group>
     </>
@@ -867,6 +944,10 @@ export function Airports() {
     }
   })
   const buildings = useMemo(() => ({ ...airportBuildings(), ...buildingMaterials() }), [])
+  const pools = useMemo(floodlightPools, [])
+  useFrame(() => {
+    pools.material.visible = nightUniform.value > 0.01
+  })
   const fence = useMemo(() => ({ geometry: fenceGeometry(), material: fenceMaterial() }), [])
   const signs = useMemo(airportSigns, [])
   return (
@@ -891,7 +972,8 @@ export function Airports() {
       <mesh geometry={surfaces.white}>
         <meshLambertMaterial color={WHITE_PAINT} {...depthBias(LAYER.paint)} />
       </mesh>
-      <mesh geometry={buildings.solid} material={buildings.painted} />
+      <mesh geometry={pools.geometry} material={pools.material} />
+      <mesh geometry={buildings.solid} material={buildings.painted} castShadow receiveShadow />
       <mesh geometry={buildings.glass} material={buildings.glazed} />
       <mesh geometry={fence.geometry} material={fence.material} />
       <mesh geometry={signs.geometry} material={signs.material} />

@@ -20,6 +20,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { game, useGame } from '../game/game'
 import { insideCell, STORM_CELLS } from '../game/storm'
 import { insideCloud } from '../world/clouds'
+import { AIRPORTS, outside } from '../world/island'
 import { seededRandom } from '../world/noise'
 import { cloudLight, fogUniform, HAZE_GLSL, horizon, SUN_DIRECTION, sunColor } from './atmosphere'
 import { useDisposal } from './dispose'
@@ -32,6 +33,24 @@ import {
 } from './logDepth'
 import { detailTexture, puffTexture } from './textures'
 
+// The light of an apron's floodlights reaches this far past its edge and this high above it
+const FLOODLIGHT_REACH = 220
+const FLOODLIGHT_CEILING = 90
+const PORTS = AIRPORTS.filter(airport => airport.kind !== 'airstrip')
+
+/** How well the nearest apron's floodlights light a place: 1 on the apron, 0 out of reach. */
+function floodlightAt(x: number, y: number, z: number) {
+  let best = 0
+  for (const { aprons, elevation } of PORTS) {
+    const high = Math.max(0, 1 - Math.max(0, y - elevation) / FLOODLIGHT_CEILING)
+    if (high === 0) continue
+    for (const apron of aprons) {
+      best = Math.max(best, high * (1 - outside(apron, x, z) / FLOODLIGHT_REACH))
+    }
+  }
+  return best
+}
+
 /** Sets the sky, haze, and light for the time of day, the weather, and the camera height. */
 export function Environment() {
   useFrame(({ scene, camera }) => {
@@ -40,13 +59,15 @@ export function Environment() {
     const { x, y, z } = camera.position
     const { hour, now } = game.outside
     const { storm } = now
+    const { focus } = game
     updateEnvironment(
       hour,
       now,
       y,
       insideCloud(x, y, z),
       storm > 0 ? game.storm.lightning.flash : 0,
-      storm > 0 ? insideCell(x, y, z) * storm : 0
+      storm > 0 ? insideCell(x, y, z) * storm : 0,
+      floodlightAt(focus.x, focus.y, focus.z)
     )
     const fog = scene.fog as FogExp2 | Fog | null
     if (fog && 'density' in fog) {
@@ -221,7 +242,10 @@ const WISP_FRAGMENT = /* glsl */ `
   ${LOG_DEPTH_FRAGMENT_PARS}
   void main() {
     ${LOG_DEPTH_FRAGMENT}
-    float alpha = texture2D(map, vUv).a * vFade * strength;
+    // Thinnest at the rim, so a shred never shows an outline
+    float soft = 1.0 - smoothstep(0.05, 0.42, length(vUv - 0.5));
+    vec4 puff = texture2D(map, vUv);
+    float alpha = puff.a * puff.b * soft * vFade * strength;
     gl_FragColor = vec4(colour, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>

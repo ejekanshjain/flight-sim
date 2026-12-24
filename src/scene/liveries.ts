@@ -1,7 +1,5 @@
 import type { AirlinerShape } from '../sim/aircraft'
-
-/** The airlines whose colours an airliner can fly in. */
-export type Airline = Exclude<NonNullable<AirlinerShape['livery']>, 'whale' | 'antonov'>
+import type { Airline } from '../sim/airlines'
 
 /** What a livery needs to paint a fuselage skin, which wraps round the body on a canvas. */
 export type Painter = {
@@ -189,7 +187,7 @@ function oryx(ctx: CanvasRenderingContext2D, x: number, y: number, size: number,
   ctx.fill()
 }
 
-/** Delta's widget: a triangle over a chevron, in a box at (x, y) of `size`. */
+/** Delta's widget: an arrowhead over a flat chevron, in a box at (x, y) of `size`. */
 function widget(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
   shape(
     ctx,
@@ -197,9 +195,10 @@ function widget(ctx: CanvasRenderingContext2D, x: number, y: number, size: numbe
     y,
     size,
     [
-      [0.5, 0],
-      [0.76, 0.5],
-      [0.24, 0.5]
+      [0.5, 0.06],
+      [0.78, 0.56],
+      [0.5, 0.42],
+      [0.22, 0.56]
     ],
     '#e3132c'
   )
@@ -209,13 +208,14 @@ function widget(ctx: CanvasRenderingContext2D, x: number, y: number, size: numbe
     y,
     size,
     [
-      [0.2, 0.58],
-      [0.5, 0.76],
-      [0.8, 0.58],
-      [1, 0.98],
-      [0, 0.98]
+      [0.18, 0.63],
+      [0.5, 0.48],
+      [0.82, 0.63],
+      [1, 0.94],
+      [0.5, 0.74],
+      [0, 0.94]
     ],
-    '#9b1631'
+    '#a6192e'
   )
 }
 
@@ -269,6 +269,8 @@ type Livery = {
   belly: string
   cowl: string
   winglet: string
+  /** The main colour of the tail, for a rudder painted on its own. */
+  tail: string
   fuselage: (p: Painter) => void
   fin: FinArt
 }
@@ -284,6 +286,17 @@ const INDIGO_BLUE = '#12206b'
 const INDIGO_SKY = '#35a5dc'
 const DELTA_NAVY = '#0b2350'
 const SWISS_RED = '#d8001d'
+const BRITISH_NAVY = '#0a1f5c'
+const BRITISH_RED = '#c8102e'
+const LUFTHANSA_NAVY = '#05164d'
+const SINGAPORE_NAVY = '#12265c'
+const SINGAPORE_GOLD = '#e0a526'
+const KLM_BLUE = '#00a1de'
+const KLM_NAVY = '#003a6f'
+const FRANCE_NAVY = '#0c2050'
+const FRANCE_RED = '#e4002b'
+const UNITED_BLUE = '#0a3d9c'
+const UNITED_SKY = '#5b9bd9'
 
 const LIVERIES: Record<Airline, Livery> = {
   emirates: {
@@ -291,6 +304,7 @@ const LIVERIES: Record<Airline, Livery> = {
     belly: '#eceef0',
     cowl: '#f7f7f4',
     winglet: '#d71a21',
+    tail: '#d71a21',
     fuselage: p => {
       const { radius } = p.shape
       const arabic = { from: p.length * 0.085, size: radius * 0.5, around: 0.34 }
@@ -346,6 +360,7 @@ const LIVERIES: Record<Airline, Livery> = {
     belly: '#cfd3d9',
     cowl: '#dcdfe4',
     winglet: QATAR_MAROON,
+    tail: '#e4e6ea',
     fuselage: p => {
       const { radius } = p.shape
       const from = p.length * 0.13
@@ -378,6 +393,7 @@ const LIVERIES: Record<Airline, Livery> = {
     belly: '#eceef0',
     cowl: '#f8f8f6',
     winglet: QANTAS_RED,
+    tail: QANTAS_RED,
     fuselage: p => {
       const { radius } = p.shape
       // The tail's red sweeps down the rear fuselage and forward under the belly, behind a
@@ -416,6 +432,7 @@ const LIVERIES: Record<Airline, Livery> = {
     belly: '#b9bdc3',
     cowl: AMERICAN_SILVER,
     winglet: AMERICAN_SILVER,
+    tail: '#00467f',
     fuselage: p => {
       const { radius } = p.shape
       const from = p.length * 0.13
@@ -459,6 +476,7 @@ const LIVERIES: Record<Airline, Livery> = {
     belly: '#ece8de',
     cowl: AIR_INDIA_RED,
     winglet: AIR_INDIA_RED,
+    tail: AIR_INDIA_PURPLE,
     fuselage: p => {
       const { radius } = p.shape
       // Red runs back along the belly from the wing and climbs to the tail, under a gold
@@ -514,6 +532,7 @@ const LIVERIES: Record<Airline, Livery> = {
     belly: INDIGO_BLUE,
     cowl: INDIGO_BLUE,
     winglet: INDIGO_BLUE,
+    tail: INDIGO_BLUE,
     fuselage: p => {
       const { radius } = p.shape
       // Blue covers the belly and climbs to take the whole rear fuselage, under a paler line
@@ -569,6 +588,7 @@ const LIVERIES: Record<Airline, Livery> = {
     belly: DELTA_NAVY,
     cowl: DELTA_NAVY,
     winglet: DELTA_NAVY,
+    tail: DELTA_NAVY,
     fuselage: p => {
       const { radius } = p.shape
       // A navy belly that climbs a little toward the tail
@@ -597,6 +617,7 @@ const LIVERIES: Record<Airline, Livery> = {
     belly: '#eceef0',
     cowl: '#f8f8f6',
     winglet: SWISS_RED,
+    tail: SWISS_RED,
     fuselage: p => {
       const { radius } = p.shape
       write(p, 'SWISS', {
@@ -613,7 +634,331 @@ const LIVERIES: Record<Airline, Livery> = {
       ctx.fillRect(0, 0, w, h)
       swissCross(ctx, w * 0.6, h * 0.48, h * 0.34)
     }
+  },
+  british: {
+    paint: '#f6f6f3',
+    belly: BRITISH_NAVY,
+    cowl: BRITISH_NAVY,
+    winglet: BRITISH_NAVY,
+    tail: BRITISH_NAVY,
+    fuselage: p => {
+      const { radius } = p.shape
+      lower(p, along => 0.125 + smoothstep(0.8, 1, along) * 0.08, BRITISH_NAVY)
+      const from = p.length * 0.13
+      const size = radius * 0.46
+      write(p, 'BRITISH AIRWAYS', {
+        from,
+        size,
+        around: 0.33,
+        color: BRITISH_NAVY,
+        style: '500',
+        family: SANS,
+        spacing: 0.06
+      })
+      // The ribbon by the cockpit: a blue stroke over a red one, both sweeping up
+      sides(p, from - size * 2.3, 0.33, size * 1.9, ctx => {
+        for (const [color, drop] of [
+          [BRITISH_RED, 0],
+          [BRITISH_NAVY, -size * 3.4]
+        ] as const) {
+          ctx.fillStyle = color
+          ctx.beginPath()
+          ctx.moveTo(0, drop)
+          ctx.quadraticCurveTo(size * 9, drop - size * 1.5, size * 19, drop - size * 5)
+          ctx.quadraticCurveTo(size * 10, drop + size * 0.8, 0, drop + size * 1.6)
+          ctx.closePath()
+          ctx.fill()
+        }
+      })
+    },
+    // The flag flies up and back: a navy field above, red ribbons below, white between
+    fin: (ctx, w, h) => {
+      ctx.fillStyle = '#f4f4f1'
+      ctx.fillRect(0, 0, w, h)
+      const ribbon = (from: number, deep: number, color: string) => {
+        ctx.fillStyle = color
+        ctx.beginPath()
+        ctx.moveTo(0, h * from)
+        ctx.bezierCurveTo(
+          w * 0.35,
+          h * (from - 0.2),
+          w * 0.6,
+          h * (from - 0.1),
+          w,
+          h * (from - 0.5)
+        )
+        ctx.lineTo(w, h * (from - 0.5 + deep))
+        ctx.bezierCurveTo(
+          w * 0.6,
+          h * (from - 0.1 + deep),
+          w * 0.35,
+          h * (from - 0.2 + deep),
+          0,
+          h * (from + deep)
+        )
+        ctx.closePath()
+        ctx.fill()
+      }
+      ribbon(-0.1, 0.62, BRITISH_NAVY)
+      ribbon(0.6, 0.13, BRITISH_RED)
+      ribbon(0.82, 0.22, BRITISH_RED)
+      ribbon(1.12, 0.7, BRITISH_NAVY)
+    }
+  },
+  lufthansa: {
+    paint: '#f7f7f5',
+    belly: '#e6e8eb',
+    cowl: '#f7f7f5',
+    winglet: LUFTHANSA_NAVY,
+    tail: LUFTHANSA_NAVY,
+    fuselage: p => {
+      const { radius } = p.shape
+      // The navy of the tail wraps the whole rear end, cut on a slant
+      lower(p, along => smoothstep(0.83, 0.9, along) * 0.5, LUFTHANSA_NAVY)
+      write(p, 'Lufthansa', {
+        from: p.length * 0.14,
+        size: radius * 0.74,
+        around: 0.33,
+        color: LUFTHANSA_NAVY,
+        style: 'bold',
+        family: SANS
+      })
+    },
+    fin: (ctx, w, h) => {
+      ctx.fillStyle = LUFTHANSA_NAVY
+      ctx.fillRect(0, 0, w, h)
+      crane(ctx, w * 0.58, h * 0.5, h * 0.23)
+    }
+  },
+  singapore: {
+    paint: '#f8f8f6',
+    belly: '#e9ebed',
+    cowl: '#f8f8f6',
+    winglet: SINGAPORE_NAVY,
+    tail: SINGAPORE_NAVY,
+    fuselage: p => {
+      const { radius } = p.shape
+      // Gold over navy, two bands below the windows that climb into the tail
+      const band = (from: number, to: number, color: string) => {
+        const climb = (along: number) => smoothstep(0.76, 0.97, along) * 0.2
+        const start = (along: number) => along > 0.03
+        lower(p, along => (start(along) ? to + climb(along) : 0), color)
+        lower(p, along => (start(along) ? from + climb(along) : 0), '#f8f8f6')
+      }
+      band(0.205, 0.228, SINGAPORE_NAVY)
+      band(0.17, 0.192, SINGAPORE_GOLD)
+      lower(p, () => 0.085, '#e9ebed')
+      write(p, 'SINGAPORE AIRLINES', {
+        from: p.length * 0.12,
+        size: radius * 0.44,
+        around: 0.335,
+        color: SINGAPORE_NAVY,
+        style: '600',
+        family: SANS,
+        spacing: 0.08
+      })
+    },
+    fin: (ctx, w, h) => {
+      ctx.fillStyle = SINGAPORE_NAVY
+      ctx.fillRect(0, 0, w, h)
+      silverBird(ctx, w * 0.3, h * 0.2, h * 0.62)
+    }
+  },
+  klm: {
+    paint: KLM_BLUE,
+    belly: '#dfe3e6',
+    cowl: KLM_BLUE,
+    winglet: KLM_BLUE,
+    tail: '#f5f7f8',
+    fuselage: p => {
+      const { radius } = p.shape
+      // Blue above, a white line, a navy line, then pale grey below
+      const edge = (at: number) => (along: number) => at - (1 - smoothstep(0, 0.09, along)) * 0.06
+      lower(p, edge(0.245), '#f5f7f8')
+      lower(p, edge(0.225), KLM_NAVY)
+      lower(p, edge(0.205), '#dfe3e6')
+      write(p, 'KLM', {
+        from: p.length * 0.14,
+        size: radius * 0.72,
+        around: 0.33,
+        color: '#ffffff',
+        style: '900',
+        family: SANS,
+        spacing: 0.04
+      })
+    },
+    fin: (ctx, w, h) => {
+      ctx.fillStyle = '#f5f7f8'
+      ctx.fillRect(0, 0, w, h)
+      ctx.fillStyle = KLM_BLUE
+      ctx.fillRect(0, h * 0.94, w, h * 0.06)
+      crown(ctx, w * 0.6, h * 0.36, h * 0.2, KLM_BLUE)
+      ctx.font = `900 ${h * 0.21}px ${SANS}`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'alphabetic'
+      ctx.fillText('KLM', w * 0.6, h * 0.66)
+    }
+  },
+  airfrance: {
+    paint: '#f9f9f7',
+    belly: '#e4e7ea',
+    cowl: '#f9f9f7',
+    winglet: FRANCE_NAVY,
+    tail: '#f9f9f7',
+    fuselage: p => {
+      const { radius } = p.shape
+      const from = p.length * 0.13
+      const size = radius * 0.72
+      const wide = write(p, 'AIRFRANCE', {
+        from,
+        size,
+        around: 0.33,
+        color: FRANCE_NAVY,
+        style: 'bold',
+        family: SANS
+      })
+      // The small red accent after the name
+      sides(p, from + wide + size * 0.12, 0.33, size * 0.5, ctx =>
+        shape(
+          ctx,
+          0,
+          -size * 7.2,
+          size * 5,
+          [
+            [0.45, 0],
+            [1, 0],
+            [0.3, 1.4],
+            [0, 1.4]
+          ],
+          FRANCE_RED
+        )
+      )
+    },
+    // Stripes of the flag that fan out as they lean back, widest at the trailing edge
+    fin: (ctx, w, h) => {
+      ctx.fillStyle = '#f9f9f7'
+      ctx.fillRect(0, 0, w, h)
+      const stripe = (foot: number, tip: number, wide: number, color: string) => {
+        ctx.fillStyle = color
+        ctx.beginPath()
+        ctx.moveTo(w * foot, h)
+        ctx.lineTo(w * (foot + wide * 0.7), h)
+        ctx.lineTo(w * (tip + wide), 0)
+        ctx.lineTo(w * tip, 0)
+        ctx.closePath()
+        ctx.fill()
+      }
+      stripe(0.2, 0.56, 0.05, FRANCE_NAVY)
+      stripe(0.28, 0.65, 0.07, FRANCE_NAVY)
+      stripe(0.38, 0.76, 0.1, FRANCE_NAVY)
+      stripe(0.52, 0.9, 0.17, FRANCE_NAVY)
+      stripe(0.82, 1.18, 0.12, FRANCE_RED)
+    }
+  },
+  united: {
+    paint: '#f5f6f7',
+    belly: '#8f9aa6',
+    cowl: UNITED_BLUE,
+    winglet: UNITED_BLUE,
+    tail: UNITED_BLUE,
+    fuselage: p => {
+      const { radius } = p.shape
+      // Blue swoops down from the tail and thins to a line above a grey belly
+      const swoop = (along: number) => 0.14 + smoothstep(0.62, 0.97, along) * 0.36
+      lower(p, along => swoop(along) + 0.012, UNITED_BLUE)
+      lower(p, along => swoop(along) - smoothstep(0.62, 0.9, along) * 0.4, '#8f9aa6')
+      write(p, 'UNITED', {
+        from: p.length * 0.13,
+        size: radius * 0.74,
+        around: 0.33,
+        color: UNITED_BLUE,
+        style: '900',
+        family: SANS,
+        spacing: 0.04
+      })
+    },
+    // Blue, with the lines of a globe rising out of the lower corner
+    fin: (ctx, w, h) => {
+      const sky = ctx.createLinearGradient(0, 0, w, h)
+      sky.addColorStop(0, '#062a78')
+      sky.addColorStop(1, '#1f66c1')
+      ctx.fillStyle = sky
+      ctx.fillRect(0, 0, w, h)
+      ctx.strokeStyle = UNITED_SKY
+      ctx.lineWidth = h * 0.014
+      const [x, y, r] = [w * 0.86, h * 0.78, h * 0.6]
+      ctx.beginPath()
+      ctx.arc(x, y, r, 0, Math.PI * 2)
+      ctx.stroke()
+      for (const share of [0.25, 0.55, 0.82]) {
+        ctx.beginPath()
+        ctx.ellipse(x, y, r * share, r, 0.5, 0, Math.PI * 2)
+        ctx.ellipse(x, y, r, r * share, 0.5, 0, Math.PI * 2)
+        ctx.stroke()
+      }
+    }
   }
+}
+
+/** Lufthansa's crane in its ring, climbing to the left, centred at (x, y), `r` in radius. */
+function crane(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
+  const at = (px: number, py: number): [number, number] => [x + px * r, y + py * r]
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = r * 0.09
+  ctx.beginPath()
+  ctx.arc(x, y, r, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  // The beak and neck, the raised wing, then the legs trailing behind
+  ctx.moveTo(...at(-0.88, -0.36))
+  ctx.quadraticCurveTo(...at(-0.55, -0.42), ...at(-0.32, -0.12))
+  ctx.quadraticCurveTo(...at(-0.05, -0.66), ...at(0.62, -0.72))
+  ctx.quadraticCurveTo(...at(0.36, -0.42), ...at(0.3, -0.16))
+  ctx.quadraticCurveTo(...at(0.62, -0.34), ...at(0.92, -0.3))
+  ctx.quadraticCurveTo(...at(0.5, 0.02), ...at(0.22, 0.22))
+  ctx.quadraticCurveTo(...at(0.42, 0.44), ...at(0.7, 0.68))
+  ctx.quadraticCurveTo(...at(0.2, 0.56), ...at(-0.06, 0.3))
+  ctx.quadraticCurveTo(...at(-0.3, 0.2), ...at(-0.44, -0.02))
+  ctx.quadraticCurveTo(...at(-0.56, -0.26), ...at(-0.88, -0.36))
+  ctx.closePath()
+  ctx.fill()
+}
+
+/** Singapore Airlines' bird: a sweeping golden wing and tail, in a box at (x, y) of `size`. */
+function silverBird(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
+  const at = (px: number, py: number): [number, number] => [x + px * size, y + py * size]
+  ctx.fillStyle = SINGAPORE_GOLD
+  for (const [lift, reach] of [
+    [0, 1],
+    [0.17, 0.86],
+    [0.33, 0.7]
+  ]) {
+    ctx.beginPath()
+    ctx.moveTo(...at(0.02, 0.62 + lift * 0.5))
+    ctx.quadraticCurveTo(...at(0.42, 0.52 + lift * 0.7), ...at(reach, 0.02 + lift))
+    ctx.quadraticCurveTo(...at(0.62, 0.62 + lift * 0.6), ...at(0.1, 0.72 + lift * 0.5))
+    ctx.closePath()
+    ctx.fill()
+  }
+}
+
+/** KLM's crown: four dots on a bar under a cross, centred at `x`, its foot at `y`. */
+function crown(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, color: string) {
+  ctx.fillStyle = color
+  ctx.fillRect(x - size / 2, y - size * 0.14, size, size * 0.14)
+  for (const [across, up] of [
+    [-0.39, 0.3],
+    [-0.14, 0.38],
+    [0.14, 0.38],
+    [0.39, 0.3]
+  ]) {
+    ctx.beginPath()
+    ctx.arc(x + across * size, y - up * size, size * 0.11, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.fillRect(x - size * 0.03, y - size * 0.8, size * 0.06, size * 0.26)
+  ctx.fillRect(x - size * 0.1, y - size * 0.72, size * 0.2, size * 0.06)
 }
 
 /** Paints a white cross on a red field, centred at (x, y), `size` across. */
@@ -627,13 +972,14 @@ function swissCross(ctx: CanvasRenderingContext2D, x: number, y: number, size: n
 export const isAirline = (livery: AirlinerShape['livery']): livery is Airline =>
   livery !== undefined && livery in LIVERIES
 
-/** The colours of an airliner's paint: its airline's, or its own plain scheme. */
+/** The colours of an airliner's paint: its airline's, or its own. */
 export function airlinerColours(shape: AirlinerShape) {
   if (isAirline(shape.livery)) {
-    const { paint, belly, cowl, winglet } = LIVERIES[shape.livery]
-    return { paint, belly, cowl, winglet }
+    const { paint, belly, cowl, winglet, tail } = LIVERIES[shape.livery]
+    return { paint, belly, cowl, winglet, tail }
   }
-  return { paint: shape.paint, belly: '#c3c8cd', cowl: shape.paint, winglet: shape.accent }
+  const { paint, accent } = shape
+  return { paint, belly: '#c3c8cd', cowl: paint, winglet: accent, tail: accent }
 }
 
 /** Paints an airline's stripes and titles on a fuselage skin already filled with its paint. */
@@ -643,78 +989,3 @@ export const paintAirline = (airline: Airline, painter: Painter) =>
 /** Paints an airline's tail on a canvas that shows the fin from the left, nose to the left. */
 export const paintFin = (airline: Airline, ...canvas: Parameters<FinArt>) =>
   LIVERIES[airline].fin(...canvas)
-
-const BRITISH_NAVY = '#0a1f5c'
-const BRITISH_RED = '#c8102e'
-
-/**
- * British Airways titles for Concorde: the red and blue ribbon, then the name in navy
- * capitals, above the windows on both sides.
- */
-export function paintBritishAirways(p: Painter) {
-  const { radius } = p.shape
-  const from = p.length * 0.14
-  const size = radius * 0.52
-  sides(p, from, 0.36, size * 1.9, ctx => {
-    // The ribbon: a blue stroke over a red one, both sweeping up to the right
-    for (const [color, drop] of [
-      [BRITISH_RED, 0],
-      [BRITISH_NAVY, -size * 3.4]
-    ] as const) {
-      ctx.fillStyle = color
-      ctx.beginPath()
-      ctx.moveTo(0, drop)
-      ctx.quadraticCurveTo(size * 9, drop - size * 1.5, size * 19, drop - size * 5)
-      ctx.quadraticCurveTo(size * 10, drop + size * 0.8, 0, drop + size * 1.6)
-      ctx.closePath()
-      ctx.fill()
-    }
-  })
-  write(p, 'BRITISH AIRWAYS', {
-    from: from + size * 2.4,
-    size,
-    around: 0.36,
-    color: BRITISH_NAVY,
-    style: '500',
-    family: SANS,
-    spacing: 0.06
-  })
-}
-
-/**
- * British Airways' flag tail on a square canvas that runs from the fin's leading edge
- * across to its trailing edge, and from its tip down to its root.
- */
-export function paintBritishTail(ctx: CanvasRenderingContext2D, size: number) {
-  ctx.fillStyle = '#f4f4f1'
-  ctx.fillRect(0, 0, size, size)
-  const ribbon = (from: number, deep: number, color: string) => {
-    ctx.fillStyle = color
-    ctx.beginPath()
-    ctx.moveTo(0, size * from)
-    ctx.bezierCurveTo(
-      size * 0.35,
-      size * (from - 0.2),
-      size * 0.6,
-      size * (from - 0.1),
-      size,
-      size * (from - 0.5)
-    )
-    ctx.lineTo(size, size * (from - 0.5 + deep))
-    ctx.bezierCurveTo(
-      size * 0.6,
-      size * (from - 0.1 + deep),
-      size * 0.35,
-      size * (from - 0.2 + deep),
-      0,
-      size * (from + deep)
-    )
-    ctx.closePath()
-    ctx.fill()
-  }
-  // The flag flies up and back: a navy field above, red ribbons below, white between
-  ribbon(-0.2, 0.62, BRITISH_NAVY)
-  ribbon(0.5, 0.13, BRITISH_RED)
-  ribbon(0.72, 0.22, BRITISH_RED)
-  ribbon(1.02, 0.6, BRITISH_NAVY)
-}

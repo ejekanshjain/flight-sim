@@ -247,9 +247,10 @@ export function MiniMap({ large }: { large: boolean }) {
           {airport.code}
         </span>
       ))}
-      {game.traffic.flying.map((craft, i) => (
+      {/* The same aircraft fly for the whole visit, so each one's place in the list names its dot */}
+      {Array.from(game.traffic.flying.keys(), i => (
         <span
-          key={craft.shape.accent}
+          key={`traffic-${i}`}
           ref={dot => {
             others.current[i] = dot
           }}

@@ -108,7 +108,7 @@ export function apronMasts(airport: Airport) {
     const masts = Math.max(2, Math.round(apron.length / 110))
     return Array.from({ length: masts }, (_, mast) => {
       const along = ((mast + 0.5) / masts - 0.5) * apron.length
-      return { ...fromStrip(apron, along, away * (apron.width / 2 + 2)), height }
+      return { ...fromStrip(apron, along, away * (apron.width / 2 + 2)), height, apron }
     })
   })
 }

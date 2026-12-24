@@ -34,6 +34,7 @@ import { TREES } from '../world/scenery'
 import {
   clearSkyUniform,
   cloudLight,
+  farGroundLight,
   fogUniform,
   HAZE_GLSL,
   horizon,
@@ -55,7 +56,7 @@ import {
   LOG_DEPTH_VERTEX,
   LOG_DEPTH_VERTEX_PARS
 } from './logDepth'
-import { depthTexture, detailTexture, MAX_DEPTH } from './textures'
+import { canopyTexture, cragTexture, depthTexture, detailTexture, MAX_DEPTH } from './textures'
 
 const SKY_VERTEX = /* glsl */ `
   varying vec3 vDirection;
@@ -198,12 +199,22 @@ export function Sky() {
   )
 }
 
+// Metres either side of a small aircraft that its shadow map covers
+const SHADOW_REACH = 26
+
 /**
  * Sunlight (or moonlight) and sky light, set by the time of day and the weather.
  * The shadow follows the aircraft so it stays sharp.
  */
 export function Lights() {
   const shadows = useGame(state => state.graphics.shadows)
+  const spec = useGame(state => state.flown)
+  // The shadow map covers the whole aircraft, with room for what stands beside it
+  const reach = useMemo(() => {
+    const nose = Math.min(...spec.hullPoints.map(point => point.position.z))
+    const tail = Math.max(...spec.hullPoints.map(point => point.position.z))
+    return Math.max(SHADOW_REACH, Math.max(spec.wingSpan, tail - nose) * 0.75)
+  }, [spec])
   const sun = useRef<DirectionalLight>(null)
   const sky = useRef<HemisphereLight>(null)
   useFrame(() => {
@@ -224,15 +235,17 @@ export function Lights() {
       <hemisphereLight ref={sky} args={['#c3d8f2', '#6a6450', 1.05]} />
       <directionalLight
         // A new light for each shadow setting, so its shadow map is built at the new size
-        key={shadows}
+        key={`${shadows} ${reach}`}
         ref={sun}
         // Turning the shadow off on the light makes materials drop their shadow lookups
         castShadow={shadows !== 'off'}
         intensity={3}
         shadow-mapSize={shadows === 'sharp' ? [4096, 4096] : [2048, 2048]}
         shadow-bias={-0.0004}
+        // Lifts the lookup off the surface by about one texel, so nothing shades itself
+        shadow-normalBias={reach / (shadows === 'sharp' ? 2048 : 1024)}
       >
-        <orthographicCamera attach="shadow-camera" args={[-22, 22, 22, -22, 1, 900]} />
+        <orthographicCamera attach="shadow-camera" args={[-reach, reach, reach, -reach, 1, 900]} />
       </directionalLight>
     </>
   )
@@ -441,6 +454,9 @@ const TERRAIN_SEABED = /* glsl */ `
 `
 const TERRAIN_PARS = /* glsl */ `
   uniform sampler2D detailMap;
+  uniform sampler2D cragMap;
+  uniform float farGroundLight;
+  uniform sampler2D canopyMap;
   ${SEA_DEPTH_GLSL}
   varying vec3 vGround;
   // Forest canopy, farmland, steepness, and kept ground such as airport grass
@@ -451,6 +467,20 @@ const TERRAIN_PARS = /* glsl */ `
     return fract((q.x + q.y) * q.z);
   }
   #ifdef GROUND_DETAIL
+    /**
+     * A cliff face at a point in the world, its texture "size" metres across: which way it
+     * is bumped, then its height in w. It is painted from the side, along each of the two
+     * level axes, so it never stretches down a steep slope the way a map from above would.
+     */
+    vec4 cliff(vec3 place, vec3 dx, vec3 dy, vec2 facing, float size, out float stain) {
+      vec4 alongZ = textureGrad(cragMap, place.zy / size, dx.zy / size, dy.zy / size);
+      vec4 alongX = textureGrad(cragMap, place.xy / size + 0.37, dx.xy / size, dy.xy / size);
+      vec4 face = alongZ * facing.x + alongX * facing.y;
+      stain = face.a;
+      vec2 slopeZ = (alongZ.rg * 2.0 - 1.0) * facing.x;
+      vec2 slopeX = (alongX.rg * 2.0 - 1.0) * facing.y;
+      return vec4(slopeX.x, slopeZ.y + slopeX.y, slopeZ.x, face.b);
+    }
     /** What grows in a field: pasture, green crops, straw, bare soil, or stubble. */
     vec3 cropColor(float crop) {
       return crop < 0.27 ? ${glsl('#5d7339')}
@@ -473,6 +503,8 @@ const TERRAIN_COLOR = /* glsl */ `
   vec4 mediumNoise = texture2D(detailMap, vec2(ground.x * 0.8 + ground.y * 0.6, ground.y * 0.8 - ground.x * 0.6) * 0.0037);
   vec4 smallNoise = texture2D(detailMap, ground * 0.0131 + 0.37);
   vec2 groundBump = (smallNoise.rg * 2.0 - 1.0) * 0.3;
+  // A bump in all three directions, for cliffs
+  vec3 rockBump = vec3(0.0);
   float groundWet = 0.0;
   {
     float wild = 1.0 - vCover.a;
@@ -548,17 +580,23 @@ const TERRAIN_COLOR = /* glsl */ `
     vec3 leaf = mix(${glsl('#3a5530')}, ${glsl('#2b4732')}, smoothstep(40.0, 200.0, groundHeight));
     leaf *= mix(vec3(0.8, 0.92, 0.82), vec3(1.25, 1.12, 0.8), broadNoise.b * 0.6 + mediumNoise.b * 0.4);
     #ifdef GROUND_DETAIL
-      // Crowns about 13 m across. The texture is turned a quarter, and its bumps with it.
-      // Mixed with the coarser noise, the crowns never line up into a repeating pattern.
-      vec4 crowns = vec4(0.5, 0.5, smallNoise.b, 0.5);
-      if (vCover.r > 0.004 && groundDistance < 9000.0) {
-        crowns = textureGrad(detailMap, vec2(-ground.y, ground.x) * 0.0193, vec2(-groundDx.y, groundDx.x) * 0.0193, vec2(-groundDy.y, groundDy.x) * 0.0193);
+      // Crowns about 11 m across, each with a shade of its own. A second look at the same
+      // canopy, turned and stretched, thins the first so that no pattern repeats.
+      vec4 crowns = vec4(0.5, 0.5, 0.66, 0.5);
+      float glades = 0.5;
+      if (vCover.r > 0.004 && groundDistance < 12000.0) {
+        crowns = textureGrad(canopyMap, ground * 0.0045, groundDx * 0.0045, groundDy * 0.0045);
+        mat2 turn = mat2(0.79, 0.61, -0.61, 0.79);
+        glades = textureGrad(canopyMap, turn * ground * 0.0017, turn * groundDx * 0.0017, turn * groundDy * 0.0017).a;
       }
-      float crown = smoothstep(0.2, 0.8, crowns.b * 0.62 + smallNoise.b * 0.38);
-      float canopy = smoothstep(0.36, 0.56, woods + (crown - 0.5) * 0.16) * (1.0 - sand);
-      leaf *= mix(0.45, 1.45, crown) * (0.86 + 0.28 * fineNoise.b * near);
-      vec2 crownBump = vec2(crowns.g, -crowns.r) * 2.0 - vec2(1.0, -1.0);
-      groundBump = mix(groundBump, crownBump * 0.75 + groundBump, canopy);
+      float canopy = smoothstep(0.36, 0.56, woods + (crowns.b - 0.6) * 0.3) * (1.0 - sand);
+      // Close by, real trees stand here, so the ground turns to the shade beneath them
+      float beneath = 1.0 - smoothstep(200.0, 1500.0, groundDistance);
+      crowns = mix(crowns, vec4(0.5, 0.5, 0.42, 0.4), beneath * 0.75);
+      leaf *= mix(0.3, 1.5, smoothstep(0.1, 0.95, crowns.b)) * (0.78 + 0.44 * mix(crowns.a, glades, 0.4));
+      leaf = mix(leaf, leaf * vec3(1.35, 1.12, 0.7), smoothstep(0.7, 1.0, crowns.a) * 0.7);
+      leaf *= 0.86 + 0.28 * fineNoise.b * near;
+      groundBump = mix(groundBump, (crowns.rg * 2.0 - 1.0) * 1.1, canopy);
     #else
       float canopy = smoothstep(0.36, 0.56, woods + (smallNoise.b - 0.5) * 0.16) * (1.0 - sand);
       leaf *= 0.8 + 0.4 * smallNoise.b;
@@ -567,14 +605,39 @@ const TERRAIN_COLOR = /* glsl */ `
 
     // Bare rock shows wherever the slope is too steep to hold soil
     float crag = steep + (mediumNoise.b - 0.5) * 0.22 + (smallNoise.a - 0.5) * 0.14;
-    float rock = smoothstep(0.3, 0.78, crag) * smoothstep(1.0, 4.0, groundHeight);
-    vec3 stone = mix(${glsl('#7d7467')}, ${glsl('#62646a')}, mediumNoise.a) * (0.74 + 0.5 * smallNoise.b);
+    float rock = 0.0;
+    vec3 stone = mix(${glsl('#837d74')}, ${glsl('#696c70')}, mediumNoise.a);
     #ifdef GROUND_DETAIL
-      // Layered strata, bent by the noise so they never read as contour lines
-      float strata = sin(groundHeight * 0.33 + mediumNoise.a * 9.0 + smallNoise.b * 5.0) * 0.5 + 0.5;
-      stone *= 0.84 + 0.24 * strata * (0.6 + 0.6 * fineNoise.b);
+      if (crag > 0.2 && groundHeight > 1.0) {
+        vec3 placeDx = dFdx(vGround);
+        vec3 placeDy = dFdy(vGround);
+        vec3 out3 = inverseTransformDirection(normalize(vNormal), viewMatrix);
+        vec2 facing = pow(abs(out3.xz) + 0.001, vec2(3.0));
+        facing /= facing.x + facing.y;
+        // Buttresses and gullies hundreds of metres tall, then the broken face up close
+        float stain;
+        float grime = 0.5;
+        vec4 buttress = cliff(vGround, placeDx, placeDy, facing, 760.0, stain);
+        // Too fine to see from a long way off
+        vec4 face = vec4(0.0, 0.0, 0.0, 0.42);
+        if (groundDistance < 7000.0) face = cliff(vGround, placeDx, placeDy, facing, 118.0, grime);
+        // Soil and grass cling on in the gullies while the ridges between them are bare
+        rock = smoothstep(0.34, 0.62, crag + (buttress.w - 0.45) * 0.5 + (face.w - 0.45) * 0.22) * smoothstep(1.0, 4.0, groundHeight);
+        // Beds of paler and darker stone, tilted and bent so they never read as contours
+        float bed = groundHeight + (ground.x + ground.y) * 0.06 + (mediumNoise.b - 0.5) * 70.0;
+        float strata = texture2D(detailMap, vec2(bed * 0.0061, 0.37)).b;
+        stone *= mix(vec3(0.78, 0.77, 0.78), vec3(1.18, 1.15, 1.09), smoothstep(0.25, 0.75, strata));
+        stone *= 0.5 + 0.55 * smoothstep(0.1, 0.75, buttress.w) + 0.38 * face.w;
+        stone = mix(stone, stone * vec3(1.06, 0.98, 0.86), stain * 0.6);
+        stone *= 0.88 + 0.24 * fineNoise.b;
+        rockBump = (buttress.xyz * 1.05 + face.xyz * 0.5) * rock;
+        groundBump *= 1.0 - rock * 0.8;
+      }
+    #else
+      rock = smoothstep(0.3, 0.78, crag) * smoothstep(1.0, 4.0, groundHeight);
+      stone *= 0.74 + 0.5 * smallNoise.b;
     #endif
-    color = mix(color, stone, rock * 0.94);
+    color = mix(color, stone, rock * 0.95);
 
     // Snow settles on the gentler slopes of the peaks, and drifts off the steep ones
     float snowLine = groundHeight + (mediumNoise.a - 0.5) * 150.0 + (broadNoise.a - 0.5) * 110.0;
@@ -587,12 +650,20 @@ const TERRAIN_COLOR = /* glsl */ `
       color *= mix(1.0, 0.76 + 0.48 * fineNoise.b * grain, grass * near * 0.85);
       groundBump += (fineNoise.rg * 2.0 - 1.0) * 0.18 * near;
     #endif
+    // Growing things are never as pure a green as the paint: a little grey, a little sun
+    float growth = (1.0 - rock) * (1.0 - snow) * (1.0 - sand);
+    color = mix(color, mix(vec3(dot(color, vec3(0.3, 0.59, 0.11))), color, 0.8) * vec3(1.16, 1.06, 1.0), growth);
     diffuseColor.rgb = color;
   }
 `
 const TERRAIN_BUMPS = /* glsl */ `
   #include <normal_fragment_maps>
-  normal = normalize(normal + mat3(viewMatrix) * vec3(groundBump.x, 0.0, groundBump.y));
+  normal = normalize(normal + mat3(viewMatrix) * (vec3(groundBump.x, 0.0, groundBump.y) + rockBump));
+`
+// Floodlights on an apron light what stands there, and the ground near it, not the hills
+const TERRAIN_LIGHT = /* glsl */ `
+  #include <lights_fragment_end>
+  reflectedLight.indirectDiffuse *= mix(1.0, farGroundLight, smoothstep(120.0, 700.0, groundDistance));
 `
 const TERRAIN_ROUGHNESS = /* glsl */ `
   #include <roughnessmap_fragment>
@@ -607,6 +678,9 @@ function terrainMaterial() {
   const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 })
   material.onBeforeCompile = shader => {
     shader.uniforms.detailMap = { value: detailTexture }
+    shader.uniforms.farGroundLight = farGroundLight
+    shader.uniforms.cragMap = { value: cragTexture }
+    shader.uniforms.canopyMap = { value: canopyTexture }
     shader.uniforms.depthMap = { value: depthTexture }
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -626,6 +700,7 @@ function terrainMaterial() {
       )
       .replace('#include <color_fragment>', TERRAIN_COLOR)
       .replace('#include <roughnessmap_fragment>', TERRAIN_ROUGHNESS)
+      .replace('#include <lights_fragment_end>', TERRAIN_LIGHT)
       .replace('#include <normal_fragment_maps>', TERRAIN_BUMPS)
   }
   return shadeByClouds(material)
@@ -724,13 +799,20 @@ const SEA_FRAGMENT = /* glsl */ `
     vec2 turned = vec2(p.x * 0.83 + p.y * 0.56, p.y * 0.83 - p.x * 0.56);
     vec2 skewed = vec2(p.x * 0.38 - p.y * 0.92, p.y * 0.38 + p.x * 0.92);
     vec4 swell = texture2D(detailMap, turned * 0.0017 + time * vec2(0.004, 0.0025));
-    vec4 chop = texture2D(detailMap, p * 0.0093 - time * vec2(0.012, 0.007));
-    vec4 fine = texture2D(detailMap, skewed * 0.053 + time * vec2(-0.03, 0.045));
+    // A slow bend, blurred smooth, carries the smaller ripples off their straight grid, and two
+    // sizes of chop turned against each other hide what is left of it
+    vec2 bend = (textureLod(detailMap, skewed * 0.0011, 4.0).ba - 0.5) * 110.0;
+    vec4 chop = texture2D(detailMap, (p + bend) * 0.0093 - time * vec2(0.012, 0.007));
+    vec4 cross = texture2D(detailMap, (skewed - bend.yx) * 0.0217 + time * vec2(0.011, -0.016));
+    chop = mix(chop, cross, 0.5);
+    vec4 fine = texture2D(detailMap, (skewed + bend) * 0.053 + time * vec2(-0.03, 0.045));
     // Slow patches kilometres across, where the water runs rougher or a different blue
     vec4 patches = texture2D(detailMap, skewed * 0.00011 + time * 0.0002);
     float far = smoothstep(1500.0, 9000.0, distance);
+    // The smallest ripples repeat every 19 m, which shows as a grid from further off
+    float small = 1.0 - smoothstep(150.0, 700.0, distance);
     float wind = 0.55 + 0.9 * smoothstep(0.25, 0.75, patches.b);
-    vec2 ripple = (swell.rg * 2.0 - 1.0) * 0.5 * (1.0 - 0.75 * far) + (chop.rg * 2.0 - 1.0) * 0.5 * (1.0 - 0.6 * far) + (fine.rg * 2.0 - 1.0) * 0.34;
+    vec2 ripple = (swell.rg * 2.0 - 1.0) * 0.5 * (1.0 - 0.75 * far) + (chop.rg * 2.0 - 1.0) * 0.7 * (1.0 - 0.6 * far) + (fine.rg * 2.0 - 1.0) * 0.34 * small;
     ripple *= wind;
     vec3 normal = normalize(vec3(ripple.x * 0.2, 1.0, ripple.y * 0.2));
     float shade = cloudShade(vWorld);
@@ -753,13 +835,13 @@ const SEA_FRAGMENT = /* glsl */ `
     vec3 color = mix(body, skyColor(reflected), fresnel);
     // Sun glitter: separate glints off the ripples, in a path toward the sun or the moon
     float glint = max(dot(reflected, sunDirection), 0.0);
-    float facet = smoothstep(0.3, 0.75, fine.b);
+    float facet = smoothstep(0.3, 0.75, mix(chop.b, fine.b, small));
     // Far off the glints run together into a broad, shimmering sheen
     float sparkle = pow(glint, mix(520.0, 130.0, far)) * mix(0.6 + 2.6 * facet, 0.9 + 0.5 * facet, far);
     color += sunColor * shade * clearSky * (sparkle + pow(glint, 28.0) * 0.12 * (0.4 + facet)) * mix(1.0, 0.4, night);
 
     // Whitecaps fleck the rougher patches of open water, close enough to tell apart
-    float caps = smoothstep(0.7, 0.8, chop.b * 0.5 + swell.a * 0.3 + fine.a * 0.2) * smoothstep(0.5, 0.78, patches.b);
+    float caps = smoothstep(0.66, 0.76, chop.b * 0.5 + swell.a * 0.3 + mix(0.5, fine.a, small) * 0.2) * smoothstep(0.5, 0.78, patches.b);
     caps *= smoothstep(3.0, 12.0, depth) * (1.0 - smoothstep(1200.0, 4000.0, distance));
     color = mix(color, vec3(0.86, 0.9, 0.92) * lightLevel, caps * 0.2);
 
@@ -972,9 +1054,9 @@ function buildTrees(): Forest[] {
       const species = random()
       if (broadleaf) {
         color.setHSL(
-          0.21 + species * 0.1 + random() * 0.02,
-          0.34 + random() * 0.16,
-          0.3 + species * 0.05 + random() * 0.08,
+          0.21 + species * 0.09 + random() * 0.02,
+          0.3 + random() * 0.14,
+          0.21 + species * 0.05 + random() * 0.08,
           SRGBColorSpace
         )
       } else {
@@ -1120,7 +1202,7 @@ function buildClouds(full: boolean) {
       const reach = random() * 0.62
       return { x: Math.cos(angle) * reach, z: Math.sin(angle) * reach, high: 1 - reach * 0.75 }
     })
-    const count = Math.round((12 + width / 60) * (full ? 1.15 : 1))
+    const count = Math.round((14 + width / 48) * (full ? 1.15 : 0.9))
     const parts: typeof puffs = []
     for (let i = 0; i < count; i++) {
       const head = heads[i % heads.length]
@@ -1129,13 +1211,13 @@ function buildClouds(full: boolean) {
       // Each head is a dome that stands on the cloud's flat base
       const dome = 1 - reach * reach
       const lift = random() ** 1.1 * dome * head.high
-      const x = head.x * 0.7 + Math.cos(angle) * reach * 0.62
-      const z = head.z * 0.7 + Math.sin(angle) * reach * 0.62
+      const x = head.x * 0.85 + Math.cos(angle) * reach * 0.66
+      const z = head.z * 0.85 + Math.sin(angle) * reach * 0.66
       parts.push({
         x: cloud.x + x * width * 0.5,
         y: cloud.base + lift * tall,
         z: cloud.z + z * width * 0.5 * CLOUD_DEPTH,
-        size: (0.2 + random() * 0.16) * (0.75 + 0.35 * dome) * (width + 260),
+        size: (0.15 + random() ** 1.6 * 0.19) * (0.72 + 0.4 * dome) * (width + 260),
         lift,
         cloud
       })
@@ -1144,7 +1226,7 @@ function buildClouds(full: boolean) {
     puffs.push(...parts.sort((a, b) => a.y - b.y))
   }
   const sprites = makeBillboards(puffs.length, false)
-  const outward = new Float32Array(puffs.length * 3)
+  const outward = new Float32Array(puffs.length * 4)
   const from = new Vector3()
   puffs.forEach((puff, i) => {
     const { cloud } = puff
@@ -1160,9 +1242,10 @@ function buildClouds(full: boolean) {
       )
       .multiplyScalar(2)
       .clampLength(0, 1)
-      .toArray(outward, i * 3)
+      .toArray(outward, i * 4)
+    outward[i * 4 + 3] = cloud.base
   })
-  sprites.geometry.setAttribute('outward', new InstancedBufferAttribute(outward, 3))
+  sprites.geometry.setAttribute('outward', new InstancedBufferAttribute(outward, 4))
   const mesh = new Mesh(sprites.geometry, billboardMaterial(30, 260, full))
   mesh.frustumCulled = false
   mesh.renderOrder = 2

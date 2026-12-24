@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { Vector3 } from 'three'
 import { type AircraftSpec, DEFAULT_AIRCRAFT, engineArms, HANGAR, KNOT } from '../sim/aircraft'
+import { type Airline, type AirlineChoice, randomAirline } from '../sim/airlines'
 import { type CrashReason, FlightSim } from '../sim/flight-sim'
 import { type Debris, SpaceFlight, type SpaceResult, type SpaceScenario } from '../space/flight'
 import { airDensity, planetToMap } from '../space/site'
@@ -135,6 +136,9 @@ export type GameState = {
   promotion: Rank | null
   /** Aircraft and airport picked in the menu. They apply on the next start. */
   selected: AircraftSpec
+  /** The airline picked for commercial airliners, and the one whose colours they wear now. */
+  airlineChoice: AirlineChoice
+  airline: Airline
   departure: Airport
   /** Airport the flight plan leads to, or null to fly without one. */
   destination: Airport | null
@@ -358,8 +362,28 @@ class Game {
   selectAircraft = (id: string) => {
     const selected = HANGAR.find(spec => spec.id === id)
     if (!selected) return
-    this.change({ selected })
+    this.change({ selected, airline: this.drawAirline() })
     if (this.state.status === 'menu') this.placeAtStand()
+  }
+
+  /**
+   * Picks the airline whose colours every commercial airliner wears, or `random` for a new
+   * one on each flight. The aircraft is repainted straight away.
+   */
+  selectAirline = (airlineChoice: AirlineChoice) =>
+    this.change({ airlineChoice, airline: this.drawAirline(airlineChoice) })
+
+  /** The airline for the next flight: the picked one, or another at random. */
+  private drawAirline(choice = this.state.airlineChoice) {
+    return choice === 'random' ? randomAirline(this.state.airline) : choice
+  }
+
+  /**
+   * Gives a flight that starts from anywhere but the main menu a new random airline. The menu
+   * already shows the aircraft in the colours it will fly in.
+   */
+  private repaint() {
+    if (this.state.status !== 'menu') this.setState({ airline: this.drawAirline() })
   }
 
   /** Picks the airport the next flight starts from. */
@@ -382,7 +406,7 @@ class Game {
     const others = fits.filter(airport => airport !== this.state.departure)
     const departure = pick(others.length > 0 ? others : [AIRPORTS[0]])
     const destination = this.state.destination === departure ? null : this.state.destination
-    this.change({ selected, departure, destination })
+    this.change({ selected, departure, destination, airline: this.drawAirline() })
     if (this.state.status === 'menu') this.placeAtStand()
   }
 
@@ -395,18 +419,21 @@ class Game {
   /** Starts cold at the terminal gate for an airliner, or in front of the hangars otherwise. */
   startAtStand = () => {
     this.leaveMission()
+    this.repaint()
     this.beginAtStand()
   }
 
   /** Starts lined up at the end of the departure airport's main runway, engines off. */
   startOnRunway = () => {
     this.leaveMission()
+    this.repaint()
     this.beginOnRunway()
   }
 
   /** Starts in level flight, about 100 seconds out on the approach to the main runway. */
   startInAir = () => {
     this.leaveMission()
+    this.repaint()
     this.beginInAir()
   }
 
@@ -423,7 +450,10 @@ class Game {
     }
     const { start } = mission
     const code = start.kind === 'stand' || start.kind === 'runway' ? start.airport : null
+    // Flying the same mission again keeps its airline
+    const airline = this.state.mission === mission ? this.state.airline : this.drawAirline()
     this.setState({
+      airline,
       mission,
       missionResult: null,
       career,
@@ -731,7 +761,7 @@ class Game {
     this.nav.load(null, this.sim)
     this.combat.clear()
     this.bombs.load(0, [])
-    this.setState({ status: 'menu', bombsight: false })
+    this.setState({ status: 'menu', bombsight: false, airline: this.drawAirline() })
   }
 
   setWind = (wind: WindLevel) => this.change({ wind })
@@ -811,6 +841,7 @@ class Game {
       frameCap: this.state.frameCap,
       controls: this.state.controls,
       aircraft: free.selected.id,
+      airline: this.state.airlineChoice,
       departure: free.departure.code,
       destination: free.destination?.code ?? null
     })
@@ -1513,6 +1544,8 @@ function savedState() {
     weather: saved.weather,
     time: saved.time,
     selected,
+    airlineChoice: saved.airline,
+    airline: saved.airline === 'random' ? randomAirline() : saved.airline,
     departure,
     destination,
     flown: selected

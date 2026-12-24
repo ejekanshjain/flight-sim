@@ -3,7 +3,6 @@ import {
   BufferGeometry,
   CanvasTexture,
   CircleGeometry,
-  Color,
   MeshStandardMaterial,
   SRGBColorSpace
 } from 'three'
@@ -15,6 +14,8 @@ import {
   HUMP_TAPER_DROP,
   HUMP_TAPER_LENGTH
 } from '../sim/aircraft'
+import type { Airline } from '../sim/airlines'
+import { seededRandom } from '../world/noise'
 import { airlinerColours, isAirline, paintAirline, paintFin } from './liveries'
 import { shiny } from './reflections'
 import {
@@ -58,8 +59,6 @@ type Look = {
   dorsal: number
   /** Metres the wingtip rides above the root in flight, as a share of the half span. */
   flex: number
-  /** Airline name along the cabin roof. */
-  titles: string
   /** Passenger doors as shares of the body's length from the nose. */
   doors: number[]
 }
@@ -123,7 +122,6 @@ const LOOKS: Record<AirlinerFamily, Look> = {
     panes: windscreen(0.56, 0.7),
     dorsal: 0.12,
     flex: 0.03,
-    titles: 'AZURE',
     doors: [0.115, 0.37, 0.63, 0.885]
   },
   b737: {
@@ -144,7 +142,6 @@ const LOOKS: Record<AirlinerFamily, Look> = {
     panes: windscreen(0.57, 0.71),
     dorsal: 0.55,
     flex: 0.03,
-    titles: 'SOUTHWIND',
     doors: [0.125, 0.875]
   },
   b787: {
@@ -165,7 +162,6 @@ const LOOKS: Record<AirlinerFamily, Look> = {
     panes: sweptWindscreen(0.46, 0.64),
     dorsal: 0.1,
     flex: 0.075,
-    titles: 'NORTHGATE',
     doors: [0.105, 0.3, 0.62, 0.89]
   },
   a350: {
@@ -187,7 +183,6 @@ const LOOKS: Record<AirlinerFamily, Look> = {
     mask: true,
     dorsal: 0.1,
     flex: 0.06,
-    titles: 'EASTMARK',
     doors: [0.1, 0.29, 0.6, 0.89]
   },
   b777: {
@@ -208,7 +203,6 @@ const LOOKS: Record<AirlinerFamily, Look> = {
     panes: windscreen(0.57, 0.71),
     dorsal: 0.14,
     flex: 0.06,
-    titles: 'CORAL PACIFIC',
     doors: [0.095, 0.27, 0.5, 0.7, 0.9]
   },
   a330: {
@@ -227,7 +221,6 @@ const LOOKS: Record<AirlinerFamily, Look> = {
     panes: [],
     dorsal: 0.1,
     flex: 0.04,
-    titles: '',
     doors: []
   },
   an225: {
@@ -248,7 +241,6 @@ const LOOKS: Record<AirlinerFamily, Look> = {
     panes: windscreen(0.53, 0.65),
     dorsal: 0,
     flex: 0,
-    titles: '',
     doors: []
   },
   atr: {
@@ -269,7 +261,6 @@ const LOOKS: Record<AirlinerFamily, Look> = {
     panes: windscreen(0.55, 0.67),
     dorsal: 0.6,
     flex: 0.012,
-    titles: 'SKERRY AIR',
     doors: [0.89]
   }
 }
@@ -428,10 +419,6 @@ function skinTexture(canvas: HTMLCanvasElement) {
   texture.anisotropy = 8
   return texture
 }
-
-/** `color` mixed `share` of the way to white. */
-const tint = (color: string, share: number) =>
-  `#${new Color(color).lerp(new Color('#ffffff'), share).getHexString()}`
 
 /**
  * Draws one whale eye centred at (x, y) on a canvas, `rx` and `ry` pixels across. `up` is -1
@@ -626,11 +613,70 @@ const WINDOW_ROW = 0.285
 const DOOR_WIDTH = 0.85
 const DOOR_HEIGHT = 1.85
 
-/** Paints the fuselage: belly, cabin windows and doors, the windscreen, titles, and tail colours. */
-function liveryTexture(shape: AirlinerShape, sharp: boolean) {
+/**
+ * Rivet lines and grime over a finished paint job: the joints between fuselage panels, a
+ * soiled belly, and streaks washed back from the wing. They show from close by and only
+ * tone the paint from further away.
+ */
+function weather(
+  ctx: CanvasRenderingContext2D,
+  length: number,
+  at: (metres: number) => number,
+  row: (around: number) => number
+) {
+  const { width, height } = ctx.canvas
+  // Belly grime fades out a third of the way up each side
+  for (const [foot, top] of [
+    [0, 0.17],
+    [1, 0.83]
+  ]) {
+    const grime = ctx.createLinearGradient(0, row(foot), 0, row(top))
+    grime.addColorStop(0, 'rgba(58, 54, 46, 0.3)')
+    grime.addColorStop(1, 'rgba(58, 54, 46, 0)')
+    ctx.fillStyle = grime
+    ctx.fillRect(0, Math.min(row(foot), row(top)), width, Math.abs(row(foot) - row(top)))
+  }
+  const random = seededRandom(77)
+  for (let i = 0; i < 90; i++) {
+    const side = random() < 0.5 ? random() * 0.2 : 1 - random() * 0.2
+    const from = length * (0.45 + random() * 0.4)
+    const reach = 2 + random() * 6
+    const streak = ctx.createLinearGradient(at(from), 0, at(from + reach), 0)
+    streak.addColorStop(0, 'rgba(50, 46, 40, 0.13)')
+    streak.addColorStop(1, 'rgba(50, 46, 40, 0)')
+    ctx.fillStyle = streak
+    ctx.fillRect(at(from), row(side), at(reach), height * (0.0015 + random() * 0.004))
+  }
+  // Frames run round the body, and lap joints along it
+  ctx.fillStyle = 'rgba(40, 48, 58, 0.17)'
+  for (let x = 3.2; x < length - 2; x += 3.2) ctx.fillRect(at(x), 0, 1.4, height)
+  for (const around of [0.14, 0.235, 0.36, 0.44, 0.56, 0.64, 0.765, 0.86]) {
+    ctx.fillRect(at(3), row(around), width, 1.4)
+  }
+}
+
+// Fuselage skin in pixels, along the body by around it. The player's own aircraft is seen
+// from close by, and gets a sharper one than the traffic.
+const SKIN_SHARP = [4096, 1024] as const
+const SKIN_PLAIN = [2048, 256] as const
+
+/**
+ * Paints the fuselage: its airline's colours, cabin windows and doors, the windscreen, and
+ * wear. `lit` is black but for the cabin windows, which glow at night.
+ */
+function liveryTextures(shape: AirlinerShape, sharp: boolean) {
   const look = lookOf(shape)
-  const { canvas, ctx } = sharp ? paintCanvas(4096, 512) : paintCanvas(2048, 256)
+  const [across, around] = sharp ? SKIN_SHARP : SKIN_PLAIN
+  const { canvas, ctx } = paintCanvas(across, around)
   const { width, height } = canvas
+  // The glow needs no sharp edges, so half the size does
+  const glow = paintCanvas(across / 2, around / 2)
+  glow.ctx.fillStyle = '#000000'
+  glow.ctx.fillRect(0, 0, across, around)
+  glow.ctx.scale(0.5, 0.5)
+  const finish = () => ({ paint: skinTexture(canvas), lit: skinTexture(glow.canvas) })
+  // Lines keep their width on the body whatever the size of the canvas
+  const pen = height / 512
   const length = shape.tailZ - shape.noseZ
   const girth = Math.PI * 2 * shape.radius * shape.tall
   // Canvas rows run around the fuselage: 0 at the belly, 0.25 on the right, 0.5 on top
@@ -657,7 +703,8 @@ function liveryTexture(shape: AirlinerShape, sharp: boolean) {
     ctx.closePath()
     ctx.fill()
     smile(ctx, shape, row)
-    return skinTexture(canvas)
+    if (sharp) weather(ctx, length, at, row)
+    return finish()
   }
   if (shape.livery === 'antonov') antonovLivery(ctx, shape, row)
   else if (isAirline(shape.livery)) {
@@ -670,33 +717,12 @@ function liveryTexture(shape: AirlinerShape, sharp: boolean) {
       alongScale: width / length,
       aroundScale: height / girth
     })
-  } else {
-    // The fin's colour sweeps down the rear fuselage, further forward toward the belly,
-    // behind a paler pinstripe
-    const sweep = (shift: number, color: string) => {
-      ctx.fillStyle = color
-      ctx.beginPath()
-      ctx.moveTo(width, 0)
-      for (let i = 0; i <= 48; i++) {
-        const around = i / 48
-        const low = (Math.abs(around - 0.5) * 2) ** 1.6
-        ctx.lineTo(width * (0.86 - 0.17 * low + shift), row(around))
-      }
-      ctx.lineTo(width, height)
-      ctx.closePath()
-      ctx.fill()
-    }
-    sweep(-0.03, tint(shape.accent, 0.55))
-    sweep(-0.022, shape.paint)
-    sweep(0, shape.accent)
-    if (look.titles) {
-      const size = shape.radius * 0.62
-      title(ctx, shape, row, look.titles, length * 0.15, size, 0.335, shape.accent)
-    }
   }
+  if (sharp) weather(ctx, length, at, row)
 
   // Cabin windows along each side, except on a freighter, with gaps at the doors
   const doors = shape.freighter ? [] : look.doors.map(share => share * length)
+  const random = seededRandom(31)
   if (!shape.freighter) {
     const from = look.noseLength * shape.radius * 1.25
     const to = length - shape.radius * TAIL_LENGTH * 0.72
@@ -704,19 +730,25 @@ function liveryTexture(shape: AirlinerShape, sharp: boolean) {
       for (let x = from; x < to; x += WINDOW_PITCH) {
         if (doors.some(door => Math.abs(x + WINDOW_WIDTH / 2 - door) < DOOR_WIDTH * 0.8)) continue
         const [left, top] = [at(x), row(around) - tall(WINDOW_HEIGHT) / 2]
+        const [w, h] = [at(WINDOW_WIDTH), tall(WINDOW_HEIGHT)]
         ctx.fillStyle = '#9aa3ab'
         ctx.beginPath()
-        ctx.roundRect(left - 1, top - 1, at(WINDOW_WIDTH) + 2, tall(WINDOW_HEIGHT) + 2, 4)
+        ctx.roundRect(left - pen, top - pen, w + pen * 2, h + pen * 2, w * 0.45)
         ctx.fill()
         ctx.fillStyle = GLASS
         ctx.beginPath()
-        ctx.roundRect(left, top, at(WINDOW_WIDTH), tall(WINDOW_HEIGHT), 3)
+        ctx.roundRect(left, top, w, h, w * 0.42)
         ctx.fill()
+        // Some passengers have their blind down, and some reading lights are brighter
+        const mood = random()
+        if (mood < 0.2) continue
+        glow.ctx.fillStyle = mood < 0.7 ? '#8a6a3c' : '#c79a5a'
+        glow.ctx.fillRect(left, top, w, h)
       }
     }
   }
   // Each door is an outline with a small window, its sill below the cabin windows
-  ctx.lineWidth = 1.5
+  ctx.lineWidth = 1.5 * pen
   for (const door of doors) {
     for (const around of [WINDOW_ROW, 1 - WINDOW_ROW]) {
       const up = around < 0.5 ? -1 : 1
@@ -728,7 +760,7 @@ function liveryTexture(shape: AirlinerShape, sharp: boolean) {
         Math.min(sill, sill + up * tall(DOOR_HEIGHT)),
         at(DOOR_WIDTH),
         tall(DOOR_HEIGHT),
-        3
+        3 * pen
       )
       ctx.stroke()
       ctx.fillStyle = GLASS
@@ -756,101 +788,155 @@ function liveryTexture(shape: AirlinerShape, sharp: boolean) {
       ctx.closePath()
       // A wide black surround joins the panes into a mask; otherwise a thin frame
       ctx.strokeStyle = look.mask ? '#0b0f13' : '#59626b'
-      ctx.lineWidth = look.mask ? 9 : 2.5
+      ctx.lineWidth = (look.mask ? 9 : 2.5) * pen
       ctx.stroke()
       ctx.fillStyle = GLASS
       ctx.fill()
     }
   }
+  return finish()
+}
+
+/** Where a fin's leading edge and chord lie at each height, from its foot to its tip. */
+type FinStation = Pick<SurfaceStation, 'y' | 'z' | 'chord'>
+
+/**
+ * Paints an airline's tail. It is drawn as it looks from the side, then stretched row by row
+ * to fit the fin's skin, which runs from the leading edge to the trailing edge at every
+ * height.
+ */
+export function airlineFin(airline: Airline, stations: FinStation[], sharp = true) {
+  const [foot, tip] = [stations[0].y, stations[stations.length - 1].y]
+  // The art covers the swept fin itself. A fillet that runs forward from its foot takes the
+  // colour of the leading edge, so a long one does not push the logo off centre.
+  // The last station of a full fin is only its rounded cap.
+  const [below, above] = stations.length > 2 ? stations.slice(-3, -1) : stations
+  const front = below.z - ((above.z - below.z) / (above.y - below.y)) * (below.y - foot)
+  const nose = Math.min(...stations.map(station => station.z))
+  const back = Math.max(...stations.map(station => station.z + station.chord))
+  const tall = sharp ? 1024 : 512
+  const across = tall / 2
+  const scale = tall / (tip - foot)
+  const wide = Math.ceil((back - front) * scale)
+  const fillet = Math.max(0, Math.ceil((front - nose) * scale))
+  const side = paintCanvas(fillet + wide, tall)
+  side.ctx.save()
+  side.ctx.translate(fillet, 0)
+  paintFin(airline, side.ctx, wide, tall)
+  side.ctx.restore()
+  if (fillet) side.ctx.drawImage(side.canvas, fillet, 0, 1, tall, 0, 0, fillet, tall)
+  const { canvas, ctx } = paintCanvas(across, tall)
+  for (let row = 0; row < tall; row++) {
+    // The fin's leading edge and chord at this row's height
+    const y = tip - (row + 0.5) / scale
+    const next = Math.max(
+      1,
+      stations.findIndex(station => station.y >= y)
+    )
+    const [low, high] = [stations[next - 1], stations[next]]
+    const share = (y - low.y) / (high.y - low.y || 1)
+    const lead = low.z + (high.z - low.z) * share
+    const chord = low.chord + (high.chord - low.chord) * share
+    ctx.drawImage(
+      side.canvas,
+      fillet + (lead - front) * scale,
+      row,
+      chord * scale,
+      1,
+      0,
+      row,
+      across,
+      1
+    )
+  }
+  // The hinge line of the rudder
+  ctx.fillStyle = 'rgba(20, 26, 34, 0.35)'
+  ctx.fillRect(across * 0.7, 0, across * 0.006, tall)
   return skinTexture(canvas)
 }
 
-/**
- * Paints a fin. An airline's tail is drawn as it looks from the side, then stretched row by
- * row to fit the fin's skin, which runs from the leading edge to the trailing edge at every
- * height. Other fins take their own colour with two paler bands sweeping up them.
- */
-function finTexture(shape: AirlinerShape, stations: SurfaceStation[]) {
-  if (isAirline(shape.livery)) {
-    const [foot, tip] = [stations[0].y, stations[stations.length - 1].y]
-    const front = Math.min(...stations.map(station => station.z))
-    const back = Math.max(...stations.map(station => station.z + station.chord))
-    const tall = 512
-    const scale = tall / (tip - foot)
-    const wide = Math.ceil((back - front) * scale)
-    const side = paintCanvas(wide, tall)
-    paintFin(shape.livery, side.ctx, wide, tall)
-    const { canvas, ctx } = paintCanvas(256, tall)
-    for (let row = 0; row < tall; row++) {
-      // The fin's leading edge and chord at this row's height
-      const y = tip - (row + 0.5) / scale
-      const above = Math.max(
-        1,
-        stations.findIndex(station => station.y >= y)
-      )
-      const [low, high] = [stations[above - 1], stations[above]]
-      const share = (y - low.y) / (high.y - low.y || 1)
-      const lead = low.z + (high.z - low.z) * share
-      const chord = low.chord + (high.chord - low.chord) * share
-      ctx.drawImage(side.canvas, (lead - front) * scale, row, chord * scale, 1, 0, row, 256, 1)
-    }
-    return skinTexture(canvas)
-  }
-  const { canvas, ctx } = paintCanvas(256, 256)
+/** The fin's paint: its airline's tail, or the aircraft's own plain colour. */
+function finTexture(shape: AirlinerShape, stations: SurfaceStation[], sharp: boolean) {
+  if (isAirline(shape.livery)) return airlineFin(shape.livery, stations, sharp)
+  const { canvas, ctx } = paintCanvas(4, 4)
   ctx.fillStyle = shape.accent
-  ctx.fillRect(0, 0, 256, 256)
-  // The canvas runs from the leading edge across to the trailing edge, and from the fin's
-  // tip down to its root. Each band climbs toward the trailing edge.
-  const band = (from: number, deep: number, color: string) => {
-    ctx.fillStyle = color
-    ctx.beginPath()
-    ctx.moveTo(0, 256 * from)
-    ctx.quadraticCurveTo(128, 256 * (from - 0.1), 256, 256 * (from - 0.55))
-    ctx.lineTo(256, 256 * (from - 0.55 + deep * 1.6))
-    ctx.quadraticCurveTo(128, 256 * (from - 0.1 + deep * 1.2), 0, 256 * (from + deep))
-    ctx.closePath()
-    ctx.fill()
-  }
-  if (!shape.livery) {
-    band(0.5, 0.1, tint(shape.accent, 0.3))
-    band(0.66, 0.07, tint(shape.accent, 0.62))
-  }
+  ctx.fillRect(0, 0, 4, 4)
   return skinTexture(canvas)
 }
 
 let wingSkin: CanvasTexture | null = null
 let fanSkin: CanvasTexture | null = null
 
-/** Paints a wing: grey skin, a bright leading edge, and the joints of its moving panels. */
+/**
+ * Paints a wing: grey skin, a bare metal leading edge, the joints of its moving panels, and
+ * the panel lines, access hatches, and grime of a wing in service.
+ */
 function wingTexture() {
   if (wingSkin) return wingSkin
-  const { canvas, ctx } = paintCanvas(256, 256)
-  ctx.fillStyle = '#b9bdc2'
-  ctx.fillRect(0, 0, 256, 256)
+  const size = 1024
+  const { canvas, ctx } = paintCanvas(size, size)
+  ctx.fillStyle = '#b4b8bd'
+  ctx.fillRect(0, 0, size, size)
+  const random = seededRandom(55)
   // u runs across the canvas from the leading edge; the canvas's top is the wingtip
-  const edge = ctx.createLinearGradient(0, 0, 26, 0)
-  edge.addColorStop(0, '#e9ecef')
-  edge.addColorStop(0.8, '#dfe2e6')
-  edge.addColorStop(1, '#b9bdc2')
-  ctx.fillStyle = edge
-  ctx.fillRect(0, 0, 26, 256)
   ctx.fillStyle = '#a4a9af'
-  ctx.fillRect(160, 70, 96, 186)
-  ctx.strokeStyle = '#7f858c'
+  ctx.fillRect(size * 0.63, size * 0.27, size * 0.37, size * 0.73)
+  // Skin panels, each a shade of its own, in rows along the span
+  for (let v = 0; v < size; v += 64) {
+    for (const [from, to] of [
+      [0.1, 0.27],
+      [0.27, 0.45],
+      [0.45, 0.63]
+    ]) {
+      const shade = random()
+      ctx.fillStyle =
+        shade < 0.5
+          ? `rgba(60, 68, 78, ${0.1 * shade})`
+          : `rgba(255, 255, 255, ${0.16 * (shade - 0.5)})`
+      ctx.fillRect(size * from, v, size * (to - from), 64)
+    }
+  }
+  // Oil and rain streaks run back with the airflow
+  for (let i = 0; i < 260; i++) {
+    const [x, y] = [size * (0.1 + random() * 0.6), random() * size]
+    const reach = size * (0.08 + random() * 0.3)
+    const streak = ctx.createLinearGradient(x, 0, x + reach, 0)
+    streak.addColorStop(0, `rgba(52, 50, 46, ${0.05 + random() * 0.1})`)
+    streak.addColorStop(1, 'rgba(52, 50, 46, 0)')
+    ctx.fillStyle = streak
+    ctx.fillRect(x, y, reach, 1 + random() * 4)
+  }
+  const edge = ctx.createLinearGradient(0, 0, size * 0.1, 0)
+  edge.addColorStop(0, '#eceff1')
+  edge.addColorStop(0.85, '#dadee2')
+  edge.addColorStop(1, '#b4b8bd')
+  ctx.fillStyle = edge
+  ctx.fillRect(0, 0, size * 0.1, size)
+  // Thin joints between the skin panels, then the deeper gaps round the moving ones
+  ctx.strokeStyle = 'rgba(70, 78, 88, 0.45)'
   ctx.lineWidth = 1.5
-  for (const [x1, y1, x2, y2] of [
-    [26, 0, 26, 256],
-    [176, 70, 176, 240],
-    [190, 22, 190, 68],
-    [160, 70, 256, 70],
-    [190, 22, 256, 22],
-    [176, 168, 256, 168]
-  ]) {
+  const line = (x1: number, y1: number, x2: number, y2: number) => {
     ctx.beginPath()
-    ctx.moveTo(x1, y1)
-    ctx.lineTo(x2, y2)
+    ctx.moveTo(x1 * size, y1 * size)
+    ctx.lineTo(x2 * size, y2 * size)
     ctx.stroke()
   }
+  for (const u of [0.27, 0.45]) line(u, 0, u, 1)
+  for (let v = 1 / 16; v < 1; v += 1 / 16) line(0.1, v, 0.63, v)
+  // Fuel tank access hatches down the middle of the lower skin
+  for (let v = 1 / 32; v < 1; v += 1 / 16) {
+    ctx.beginPath()
+    ctx.ellipse(size * 0.36, v * size, size * 0.014, size * 0.01, 0, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  ctx.strokeStyle = '#6d747c'
+  ctx.lineWidth = 4
+  line(0.1, 0, 0.1, 1)
+  line(0.69, 0.27, 0.69, 0.94)
+  line(0.74, 0.09, 0.74, 0.27)
+  line(0.63, 0.27, 1, 0.27)
+  line(0.74, 0.09, 1, 0.09)
+  line(0.69, 0.66, 1, 0.66)
   wingSkin = skinTexture(canvas)
   return wingSkin
 }
@@ -1472,10 +1558,20 @@ export function airlinerParts(shape: AirlinerShape, sharp = true) {
   ]
   const sides: (1 | -1)[] = [-1, 1]
   const paint = { roughness: 0.38, metalness: 0.1 }
+  const skin = liveryTextures(shape, sharp)
   return {
     colours: airlinerColours(shape),
     fuselage: fuselageGeometry(shape),
-    skin: shiny(new MeshStandardMaterial({ map: liveryTexture(shape, sharp), ...paint }), 0.5),
+    skin: shiny(
+      new MeshStandardMaterial({
+        map: skin.paint,
+        emissiveMap: skin.lit,
+        emissive: '#ffffff',
+        emissiveIntensity: 0,
+        ...paint
+      }),
+      0.5
+    ),
     fairing: fairingGeometry(shape),
     ...wings,
     wingSkin: shiny(new MeshStandardMaterial({ map: wingTexture(), roughness: 0.45 }), 0.4),
@@ -1484,7 +1580,7 @@ export function airlinerParts(shape: AirlinerShape, sharp = true) {
     stabRootZ: stabZ,
     stabs: sides.map(side => surfaceGeometry(stab, { side })),
     fin: surfaceGeometry(fin, { caps: 'tip' }),
-    finSkin: shiny(new MeshStandardMaterial({ map: finTexture(shape, fin), ...paint }), 0.5),
+    finSkin: shiny(new MeshStandardMaterial({ map: finTexture(shape, fin, sharp), ...paint }), 0.5),
     hump: shape.hump ? humpGeometry(shape.hump) : null,
     humpSkin: shape.hump
       ? shiny(new MeshStandardMaterial({ map: humpTexture(shape), ...paint }), 0.5)

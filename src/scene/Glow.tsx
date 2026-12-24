@@ -3,8 +3,9 @@ import { useEffect, useMemo } from 'react'
 import {
   DepthTexture,
   FloatType,
-  HalfFloatType,
+  RGBFormat,
   type Texture,
+  UnsignedInt101111Type,
   Vector2,
   type WebGLRenderer,
   WebGLRenderTarget
@@ -12,9 +13,14 @@ import {
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
+import { nightUniform } from './atmosphere'
 
-// Only light brighter than this glows: the sun, lamps, fire, and glints off the sea
-const THRESHOLD = 1
+// Only light brighter than this glows: by day the sun, fire, and glints, but not white paint
+// or cloud in full sun, and at night every lamp. Glow fades in over the range above it.
+const THRESHOLD = { day: 1.9, night: 1 }
+const FADE_IN = { day: 1.6, night: 0.01 }
+// The brightest a pixel counts as, so one glint off metal cannot wash out half the frame
+const BRIGHTEST = 7
 const STRENGTH = 0.45
 const RADIUS = 0.55
 // The glow is drawn this many times smaller than the frame, each way
@@ -30,6 +36,19 @@ const DOWN = new Vector2(0, 1)
  */
 class GlowPass extends UnrealBloomPass {
   private readonly quad = new FullScreenQuad()
+
+  constructor(size: Vector2) {
+    super(size, STRENGTH, RADIUS, THRESHOLD.day)
+    const { fragmentShader } = this.materialHighPassFilter
+    const lookup = 'vec4 texel = texture2D( tDiffuse, vUv );'
+    if (!fragmentShader.includes(lookup)) {
+      throw new Error('The glow shader has changed, so its brightest light cannot be capped')
+    }
+    this.materialHighPassFilter.fragmentShader = fragmentShader.replace(
+      lookup,
+      `vec4 texel = min( texture2D( tDiffuse, vUv ), vec4( ${BRIGHTEST.toFixed(1)} ) );`
+    )
+  }
 
   /** The glow of the last frame given to `render`. */
   get texture() {
@@ -48,7 +67,9 @@ class GlowPass extends UnrealBloomPass {
     }
     const highPass = this.highPassUniforms as Record<string, { value: unknown }>
     highPass.tDiffuse.value = frame.texture
-    highPass.luminosityThreshold.value = this.threshold
+    const night = nightUniform.value
+    highPass.luminosityThreshold.value = THRESHOLD.day + (THRESHOLD.night - THRESHOLD.day) * night
+    highPass.smoothWidth.value = FADE_IN.day + (FADE_IN.night - FADE_IN.day) * night
     draw(this.materialHighPassFilter, this.renderTargetBright)
 
     // Blur at five sizes, each half the one before, across and then down
@@ -83,7 +104,7 @@ class GlowPass extends UnrealBloomPass {
 // fine to see that keeps a clear sky from showing bands
 const GRADE = /* glsl */ `
   vec3 graded = gl_FragColor.rgb;
-  graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.3);
+  graded = mix(graded, graded * graded * (3.0 - 2.0 * graded), 0.2);
   float bright = dot(graded, vec3(0.3, 0.59, 0.11));
   float vivid = max(graded.r, max(graded.g, graded.b)) - min(graded.r, min(graded.g, graded.b));
   graded = mix(vec3(bright), graded, 1.0 + 0.24 * (1.0 - vivid));
@@ -139,11 +160,17 @@ export function Output({ glow }: { glow: boolean }) {
     // Multisampled, so edges stay as smooth as when drawing straight to the screen. Depth
     // is kept as 32-bit floats, which a reversed depth buffer needs to tell a beach from
     // the sea 20 km away.
-    const frame = new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: 4 })
+    // Colours are packed into four bytes a pixel, half of what the usual format takes, which
+    // spares integrated graphics a lot of memory traffic. The grain added at the end hides its coarser steps.
+    const frame = new WebGLRenderTarget(1, 1, {
+      type: UnsignedInt101111Type,
+      format: RGBFormat,
+      samples: 4
+    })
     frame.depthTexture = new DepthTexture(1, 1, FloatType)
     // Nothing reads the depth back, so it is never copied out of the multisampled buffer
     frame.resolveDepthBuffer = false
-    const bloom = glow ? new GlowPass(new Vector2(1, 1), STRENGTH, RADIUS, THRESHOLD) : null
+    const bloom = glow ? new GlowPass(new Vector2(1, 1)) : null
     const output = new FinalPass(bloom?.texture ?? null)
     output.renderToScreen = true
     return { frame, bloom, output }

@@ -51,6 +51,9 @@ const SPRAY: Rgb = [0.85, 0.9, 0.93]
 /** Seconds a bomb's shock ring takes to spread out and fade. */
 export const SHOCKWAVE_LIFE = 1.6
 
+// Wingtips trail vapour once the wing works this hard. The stall warning is never quite 0 in
+// level flight, which must not count.
+const VAPOUR_FROM = 0.05
 // Contrails form above this height in metres, about 25,000 ft, with a puff every few metres
 const CONTRAIL_FROM = 7600
 const CONTRAIL_GAP = 6
@@ -150,6 +153,14 @@ export class Effects {
   }
 
   /**
+   * Moves `spot` back along the flight path by `metres`. Several puffs of a trail can fall due
+   * in one frame, and each belongs where the aircraft was when it did, not all in one clump.
+   */
+  private trailBack(sim: FlightSim, metres: number) {
+    spot.addScaledVector(sim.velocity, -metres / Math.max(1, sim.trueAirspeed))
+  }
+
+  /**
    * Adds the effects a flying or rolling aircraft leaves behind.
    * Returns true on the frame a tyre touches down at speed.
    */
@@ -163,13 +174,14 @@ export class Effects {
       wing &&
       !sim.onGround &&
       sim.indicatedAirspeed > sim.spec.maneuverSpeed * 0.55 &&
-      effort > 0
+      effort > VAPOUR_FROM
     ) {
       this.trailDebt += sim.trueAirspeed * dt
       while (this.trailDebt > 1.5) {
         this.trailDebt -= 1.5
         for (const tip of sim.spec.wingtips) {
           spot.copy(tip).applyQuaternion(sim.orientation).add(sim.position)
+          this.trailBack(sim, this.trailDebt)
           this.add({
             x: spot.x,
             y: spot.y,
@@ -178,10 +190,11 @@ export class Effects {
             vy: 0,
             vz: 0,
             life: random(0.9, 1.5),
-            size: 0.5,
-            growTo: 2.2,
+            // Wide enough that each puff melts into the next, 1.5 m along
+            size: 0.9,
+            growTo: 4,
             color: VAPOUR,
-            opacity: Math.min(0.5, 0.15 + effort * 0.3),
+            opacity: Math.min(0.3, effort * 0.35),
             drag: 1
           })
         }
@@ -195,6 +208,7 @@ export class Effects {
         this.dumpDebt -= 4
         for (const tip of sim.spec.wingtips) {
           spot.copy(tip).multiplyScalar(0.6).applyQuaternion(sim.orientation).add(sim.position)
+          this.trailBack(sim, this.dumpDebt)
           this.add({
             x: spot.x,
             y: spot.y,

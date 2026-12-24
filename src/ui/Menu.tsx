@@ -1,9 +1,10 @@
 import { type ReactNode, useRef, useState } from 'react'
 import { game, suits, useGame, WIND_SPEEDS, type WindLevel } from '../game/game'
 import { BUTTON_NAMES } from '../game/gamepad'
-import { type AircraftSpec, HANGAR, KNOT, stallSpeed } from '../sim/aircraft'
+import { type AircraftSpec, HANGAR, isCommercial, KNOT, stallSpeed } from '../sim/aircraft'
 import type { CrashReason } from '../sim/flight-sim'
 import { AIRPORTS, type Airport } from '../world/island'
+import { AirlinePicker } from './AirlinePicker'
 import { CareerPanel } from './Career'
 import { Key, KeyText, usePrompts } from './Keys'
 import { MissionActions, MissionsPanel } from './Missions'
@@ -611,6 +612,7 @@ export function Menu() {
   const crash = useGame(state => state.crash)
   const crashShown = useGame(state => state.crashShown)
   const selected = useGame(state => state.selected)
+  const flown = useGame(state => state.flown)
   const departure = useGame(state => state.departure)
   const destination = useGame(state => state.destination)
   const arrival = useGame(state => state.arrival)
@@ -747,6 +749,7 @@ export function Menu() {
             ) : (
               <>
                 {choosing && <AircraftPicker selected={selected} />}
+                {isCommercial(choosing ? selected : flown) && <AirlinePicker />}
                 <div className="mt-5 grid gap-8 md:grid-cols-[5fr_6fr]">
                   <div className="flex flex-col gap-4">
                     {choosing && (

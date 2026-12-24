@@ -42,7 +42,7 @@ A friend has built a VR version of the game. Play it at [flight-sim-vr.vercel.ap
 | Space Shuttle Orbiter     | Unpowered glider      |
 | Sikorsky UH-60 Black Hawk | Helicopter            |
 
-The airliners fly in airline colours: Delta on the A321neo, American on the 737 MAX 8, Air India on the 787-9, Qatar Airways on the A350, Emirates on the 777-9, Swiss on the ATR 72, and British Airways on Concorde. Other traffic adds Qantas and IndiGo.
+Passenger airliners, Concorde included, fly in the colours of 14 airlines: Air France, Air India, American, British Airways, Delta, Emirates, IndiGo, KLM, Lufthansa, Qantas, Qatar Airways, Singapore Airlines, Swiss, and United. Each flight gets one at random, or pick one under **Airline** in the menu and every airliner you fly wears it. Other traffic gets random airlines on each visit.
 
 Each aircraft has its own engines, weight, speeds, and handling. Every one has a cockpit view and a chase view.
 

@@ -30,6 +30,11 @@ export const clearSkyUniform = { value: 1 }
 export const lightLevel = { value: 1 }
 /** Colour of daylight on clouds and smoke: white at midday, warm at sunset, dim at night. */
 export const cloudLight = { value: new Color(1, 1, 1) }
+/**
+ * Share of the light from all round that reaches ground far from the camera. It is under 1
+ * only while an airport's floodlights light the things close by.
+ */
+export const farGroundLight = { value: 1 }
 /** How dark fair-weather clouds make the ground under them, 0 to 1. */
 export const cloudShadow = { value: 0 }
 

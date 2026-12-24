@@ -26,14 +26,16 @@ import {
   type BomberShape,
   finRoot,
   type HelicopterShape,
+  inColours,
   type RotorSpec,
   type Shape,
   type ShuttleShape,
   tailplaneHeight
 } from '../sim/aircraft'
-import { airlinerParts, bladeGeometry } from './airliner'
+import { airlineFin, airlinerParts, bladeGeometry } from './airliner'
+import { nightUniform } from './atmosphere'
 import { useDisposal } from './dispose'
-import { airlinerColours, paintBritishAirways, paintBritishTail } from './liveries'
+import { airlinerColours, isAirline, paintAirline } from './liveries'
 import { shiny } from './reflections'
 import {
   type ChineSection,
@@ -227,14 +229,18 @@ function Wheel(props: {
 /** The aircraft in the world: the type picked in the menu, built from breakable parts. */
 export function Aircraft() {
   const spec = useGame(state => state.flown)
-  const { shape } = spec
+  const airline = useGame(state => state.airline)
+  const shape = useMemo(
+    () => (spec.shape.type === 'airliner' ? inColours(spec.shape, airline) : spec.shape),
+    [spec, airline]
+  )
   return (
     <>
       {shape.type === 'airliner' &&
         (shape.variant === 'concorde' ? (
-          <ConcordeModel key={spec.id} spec={spec} shape={shape} />
+          <ConcordeModel key={shape.livery} spec={spec} shape={shape} />
         ) : (
-          <AirlinerModel key={spec.id} spec={spec} shape={shape} />
+          <AirlinerModel key={`${spec.id} ${shape.livery}`} spec={spec} shape={shape} />
         ))}
       {shape.type === 'fighter' && <FighterModel key={spec.id} spec={spec} shape={shape} />}
       {shape.type === 'bomber' && <BomberModel key={spec.id} spec={spec} shape={shape} />}
@@ -1246,6 +1252,8 @@ function AirlinerModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
       skin?.color.setScalar(1).lerp(SOOT, soot)
     }
     extra.cowl.color.set(colours.cowl).lerp(SOOT, soot)
+    // The cabin is lit from dusk, and goes dark in a crash
+    built.skin.emissiveIntensity = wreck.active ? 0 : nightUniform.value
     // Flaps slide back out of the wing and droop about their own leading edge
     built.flaps.flat().forEach((flap, i) => {
       const panel = flaps.current[i]
@@ -1693,11 +1701,11 @@ function concordeFuselage() {
   }
 }
 
-/** British Airways' white paint and titles, small cabin windows, and the windscreen. */
+/** Concorde's skin: its airline's paint and titles, small cabin windows, and the windscreen. */
 function concordeLivery(shape: AirlinerShape) {
   const canvas = document.createElement('canvas')
-  canvas.width = 2048
-  canvas.height = 256
+  canvas.width = 4096
+  canvas.height = 512
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Concorde paint needs a 2D canvas, which this browser refused')
   const { width, height } = canvas
@@ -1705,21 +1713,23 @@ function concordeLivery(shape: AirlinerShape) {
   const u = (z: number) => ((z - noseZ) / (tailZ - noseZ)) * width
   // Canvas rows run around the fuselage: 0 at the belly, 0.25 on the right, 0.5 on top
   const row = (around: number) => (1 - around) * height
-  ctx.fillStyle = shape.paint
+  ctx.fillStyle = airlinerColours(shape).paint
   ctx.fillRect(0, 0, width, height)
-  paintBritishAirways({
-    ctx,
-    shape,
-    length: tailZ - noseZ,
-    at: metres => u(noseZ + metres),
-    row,
-    alongScale: width / (tailZ - noseZ),
-    aroundScale: height / (Math.PI * 2 * radius * tall)
-  })
+  if (isAirline(shape.livery)) {
+    paintAirline(shape.livery, {
+      ctx,
+      shape,
+      length: tailZ - noseZ,
+      at: metres => u(noseZ + metres),
+      row,
+      alongScale: width / (tailZ - noseZ),
+      aroundScale: height / (Math.PI * 2 * radius * tall)
+    })
+  }
   for (const side of [0.3, 0.7]) {
     // Concorde's windows are famously small
     ctx.fillStyle = '#1b2530'
-    for (let z = -21; z < 15; z += 0.52) ctx.fillRect(u(z), row(side) - 3, u(0.22) - u(0), 6)
+    for (let z = -21; z < 15; z += 0.52) ctx.fillRect(u(z), row(side) - 6, u(0.22) - u(0), 12)
   }
   // Windscreen behind the hinge, and the visor that covers it on the nose
   ctx.fillStyle = '#16202a'
@@ -1731,18 +1741,11 @@ function concordeLivery(shape: AirlinerShape) {
   return texture
 }
 
-/** British Airways' flag for Concorde's fin. */
-function concordeTail() {
-  const canvas = document.createElement('canvas')
-  canvas.width = 256
-  canvas.height = 256
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Concorde paint needs a 2D canvas, which this browser refused')
-  paintBritishTail(ctx, 256)
-  const texture = new CanvasTexture(canvas)
-  texture.colorSpace = SRGBColorSpace
-  return texture
-}
+// Concorde's fin from its foot to its tip, for painting its tail
+const CONCORDE_FIN = [
+  { y: 0, z: 15.5, chord: 11.9 },
+  { y: 8.6, z: 25.4, chord: 1.8 }
+]
 
 /** The stations between `from` and `to` metres out, cut exactly at both ends. */
 function wingSlice(stations: WingStation[], from: number, to: number): WingStation[] {
@@ -1757,7 +1760,8 @@ function wingSlice(stations: WingStation[], from: number, to: number): WingStati
 
 /** Concorde: slender body, ogival delta wing, four engines in two nacelles, and a drooping nose. */
 function ConcordeModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerShape }) {
-  const airframe = useAirframe(spec, shape.paint, shape.accent)
+  const colours = useMemo(() => airlinerColours(shape), [shape])
+  const airframe = useAirframe(spec, shape.paint, colours.tail)
   const { paint } = airframe
   const built = useMemo(
     () => ({
@@ -1771,10 +1775,14 @@ function ConcordeModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         0.5
       ),
       finSkin: shiny(
-        new MeshStandardMaterial({ map: concordeTail(), roughness: 0.38, metalness: 0.1 }),
+        new MeshStandardMaterial({
+          map: isAirline(shape.livery) ? airlineFin(shape.livery, CONCORDE_FIN) : null,
+          roughness: 0.38,
+          metalness: 0.1
+        }),
         0.5
       ),
-      rudderSkin: new MeshStandardMaterial({ color: '#0a1f5c', roughness: 0.4 }),
+      rudderSkin: new MeshStandardMaterial({ color: colours.tail, roughness: 0.4 }),
       // Two engines share each long nacelle under the wing: square, with rounded corners
       nacelle: loftGeometry(
         smoothSections(
@@ -1822,7 +1830,7 @@ function ConcordeModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
         0.24
       ).rotateZ(QUARTER_TURN)
     }),
-    [shape]
+    [shape, colours]
   )
   useDisposal(built)
 
@@ -2015,7 +2023,7 @@ function ConcordeModel({ spec, shape }: { spec: AircraftSpec; shape: AirlinerSha
       <Part airframe={airframe} name="tail">
         <group position={[0, 1.2, 0]}>
           <mesh castShadow material={built.finSkin} geometry={built.fin} />
-          <group ref={rudder} position={[0, 0, 27.4]}>
+          <group ref={rudder} position={[0, 0, 27.15]}>
             <mesh castShadow material={built.rudderSkin} geometry={built.rudder} />
           </group>
         </group>

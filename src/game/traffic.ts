@@ -1,5 +1,6 @@
 import { CatmullRomCurve3, Quaternion, Vector3 } from 'three'
-import { type AirlinerShape, HANGAR } from '../sim/aircraft'
+import { type AirlinerShape, HANGAR, inColours } from '../sim/aircraft'
+import { type Airline, airlineDealer } from '../sim/airlines'
 import {
   AIRPORTS,
   type Airport,
@@ -39,12 +40,10 @@ const flat = new Vector3()
 const yaw = new Quaternion()
 const tilt = new Quaternion()
 
-type Livery = NonNullable<AirlinerShape['livery']>
-
-function shapeOf(id: string, livery: Livery): AirlinerShape {
+function shapeOf(id: string, airline: Airline): AirlinerShape {
   const spec = HANGAR.find(candidate => candidate.id === id)
   if (spec?.shape.type !== 'airliner') throw new Error(`No airliner called ${id} in the hangar`)
-  return { ...spec.shape, livery }
+  return inColours(spec.shape, airline)
 }
 
 const gearHeightOf = (id: string) => {
@@ -115,7 +114,10 @@ function planLeg(
 
 type Flight = { craft: OtherAircraft; out: Leg; back: Leg; offset: number }
 
-/** Airliners that fly between the airports on fixed routes, and others parked at the gates. */
+/**
+ * Airliners that fly between the airports on fixed routes, and others parked at the gates.
+ * Each visit deals them new airlines.
+ */
 export class Traffic {
   readonly flying: OtherAircraft[] = []
   readonly parked: (OtherAircraft & { stand: Stand })[] = []
@@ -136,18 +138,19 @@ export class Traffic {
       'NGT',
       'CVY'
     ].map(at)
-    const routes: [string, Livery, Airport, Strip, Airport, Strip][] = [
-      ['a321', 'qantas', coral, coral.runways[1], azure, azure.runways[0]],
-      ['b737', 'american', azure, azure.runways[0], ridge, ridge.runways[0]],
-      ['a321', 'indigo', coral, coral.runways[1], skerry, skerry.runways[0]],
-      ['b737', 'qatar', east, east.runways[0], coral, coral.runways[0]],
-      ['a321', 'airindia', north, north.runways[0], azure, azure.runways[0]],
-      ['b737', 'qantas', east, east.runways[0], cape, cape.runways[0]],
-      ['a321', 'delta', north, north.runways[0], east, east.runways[0]]
+    const deal = airlineDealer()
+    const routes: [string, Airport, Strip, Airport, Strip][] = [
+      ['a321', coral, coral.runways[1], azure, azure.runways[0]],
+      ['b737', azure, azure.runways[0], ridge, ridge.runways[0]],
+      ['a321', coral, coral.runways[1], skerry, skerry.runways[0]],
+      ['b737', east, east.runways[0], coral, coral.runways[0]],
+      ['a321', north, north.runways[0], azure, azure.runways[0]],
+      ['b737', east, east.runways[0], cape, cape.runways[0]],
+      ['a321', north, north.runways[0], east, east.runways[0]]
     ]
-    routes.forEach(([id, livery, from, fromRunway, to, toRunway], i) => {
+    routes.forEach(([id, from, fromRunway, to, toRunway], i) => {
       const gear = gearHeightOf(id)
-      const craft = this.craft(id, livery)
+      const craft = this.craft(id, deal())
       this.flying.push(craft)
       this.flights.push({
         craft,
@@ -158,14 +161,13 @@ export class Traffic {
     })
 
     // Park airliners at the outer gates, leaving the middle gates for the player
-    const liveries: Livery[] = ['qantas', 'indigo', 'american', 'airindia', 'qatar', 'delta']
     for (const airport of AIRPORTS) {
       if (airport.kind === 'airstrip') continue
       const middle = Math.floor(airport.gates.length / 2)
       airport.gates.forEach((stand, index) => {
         if (Math.abs(index - middle) < 2 || (index + airport.gates.length) % 3 === 1) return
         const id = index % 2 ? 'b737' : 'a321'
-        const craft = this.craft(id, liveries[(index + this.parked.length) % liveries.length])
+        const craft = this.craft(id, deal())
         craft.position.set(stand.x, airport.elevation + craft.gearHeight, stand.z)
         craft.orientation.setFromAxisAngle(UP, -stand.heading)
         craft.visible = true
@@ -222,9 +224,9 @@ export class Traffic {
     }
   }
 
-  private craft(id: string, livery: Livery): OtherAircraft {
+  private craft(id: string, airline: Airline): OtherAircraft {
     return {
-      shape: shapeOf(id, livery),
+      shape: shapeOf(id, airline),
       gearHeight: gearHeightOf(id),
       position: new Vector3(),
       orientation: new Quaternion(),

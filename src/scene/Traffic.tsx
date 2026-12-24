@@ -5,6 +5,7 @@ import { game } from '../game/game'
 import type { OtherAircraft } from '../game/traffic'
 import { finRoot, tailplaneHeight } from '../sim/aircraft'
 import { airlinerParts } from './airliner'
+import { nightUniform } from './atmosphere'
 import { paintedParts, placedParts, strutGeometry, wheelGeometry } from './shapes'
 
 const DARK = '#1e2226'
@@ -107,7 +108,7 @@ function buildAirliner(craft: OtherAircraft) {
       PAINTED
     )
   )
-  return { craft, aircraft, gear }
+  return { craft, aircraft, gear, skin: parts.skin }
 }
 
 /** Draws the airliners that fly their own routes and the ones parked at the gates. */
@@ -117,13 +118,14 @@ export function TrafficAircraft() {
     []
   )
   useFrame(({ camera }) => {
-    for (const { craft, aircraft, gear } of fleet) {
+    for (const { craft, aircraft, gear, skin } of fleet) {
       aircraft.visible =
         craft.visible && craft.position.distanceToSquared(camera.position) < RANGE ** 2
       if (!aircraft.visible) continue
       aircraft.position.copy(craft.position)
       aircraft.quaternion.copy(craft.orientation)
       gear.visible = !craft.airborne
+      skin.emissiveIntensity = nightUniform.value
     }
   })
   return fleet.map(({ aircraft }) => <primitive key={aircraft.uuid} object={aircraft} />)

@@ -41,8 +41,10 @@ const VERTEX = /* glsl */ `
   uniform float fogDensity;
   ${HAZE_GLSL}
   #ifdef CLOUD_LIGHT
-    // Which way the puff lies from the middle of its cloud
-    attribute vec3 outward;
+    // Which way the puff lies from the middle of its cloud, and the height of the cloud's base
+    attribute vec4 outward;
+    // Metres this corner stands above the flat base
+    varying float vAbove;
     uniform vec3 sunDirection;
     varying float vToward;
     // The sun from the sprite's own axes, and how far the puff is on the cloud's sunny side
@@ -59,7 +61,8 @@ const VERTEX = /* glsl */ `
       vToward = pow(max(dot(normalize(center - cameraPosition), sunDirection), 0.0), 7.0);
       vec3 sunEye = (viewMatrix * vec4(sunDirection, 0.0)).xyz;
       vSun = vec3(sunEye.x * c + sunEye.y * s, sunEye.y * c - sunEye.x * s, sunEye.z);
-      vSunSide = dot(outward, sunDirection);
+      vSunSide = dot(outward.xyz, sunDirection);
+      vAbove = center.y - outward.w + info.x * (corner.x * viewMatrix[1][0] + corner.y * viewMatrix[1][1]);
     #endif
     eye.xy += corner * info.x;
     vUv = position.xy + 0.5;
@@ -92,12 +95,17 @@ const FRAGMENT = /* glsl */ `
     varying float vToward;
     varying vec3 vSun;
     varying float vSunSide;
+    varying float vAbove;
   #endif
   ${LOG_DEPTH_FRAGMENT_PARS}
   void main() {
     ${LOG_DEPTH_FRAGMENT}
     vec4 puff = texture2D(map, vUv);
     float alpha = puff.a * vAlpha * strength * smoothstep(nearFade.x, nearFade.y, vDistance);
+    #ifdef CLOUD_LIGHT
+      // The air below the base is too warm for cloud, so every puff ends there in a ragged floor
+      alpha *= smoothstep(-45.0, 40.0, vAbove + (puff.b - 0.7) * 60.0);
+    #endif
     if (alpha < 0.004) discard;
     // Clouds and smoke take the colour of the daylight; fire and flashes make their own
     vec3 lit = vTint * daylight;
@@ -106,14 +114,16 @@ const FRAGMENT = /* glsl */ `
       float top = clamp((vTint.g - 0.5) / 0.6, 0.0, 1.0);
       // The puff's own surface, and the side of the cloud it is on, turn to or from the sun
       vec2 slope = puff.rg * 2.0 - 1.0;
-      float facing = dot(vec3(slope, 0.55), vSun);
-      float sunny = clamp(0.4 + facing * 0.34 + vSunSide * 0.3 + (top - 0.5) * 0.5, 0.0, 1.0);
+      float facing = dot(vec3(slope, sqrt(max(0.0, 1.0 - dot(slope, slope)))), vSun);
+      float sunny = clamp(0.34 + facing * 0.4 + vSunSide * 0.32 + (top - 0.5) * 0.45, 0.0, 1.0);
       sunny *= sunny * (3.0 - 2.0 * sunny);
-      // Shade takes the blue of the sky, and the sunny side a touch of the sun's own colour
-      lit = daylight * mix(vec3(0.5, 0.58, 0.72), vec3(1.24, 1.19, 1.12), sunny);
+      // Shade takes the blue of the sky, deepest in the folds, and the sunny side a touch of
+      // the sun's own colour
+      lit = daylight * mix(vec3(0.46, 0.55, 0.7) * mix(0.8, 1.12, top), vec3(1.2, 1.17, 1.11), sunny);
+      lit *= mix(mix(0.72, 0.9, sunny), 1.0, puff.b);
       lit += sunGlow * (0.12 + 0.95 * sunny);
       // Silver lining: thin edges glow when the cloud stands between the camera and the sun
-      lit += sunColor * daylight * vToward * (0.12 + 0.75 * (1.0 - puff.a)) * 0.6;
+      lit += sunColor * daylight * vToward * (0.2 + 0.3 * (1.0 - puff.a)) * 0.6;
     #endif
     gl_FragColor = vec4(mix(lit * vClear + vHaze, vTint, vGlow), 1.0);
     #include <tonemapping_fragment>
