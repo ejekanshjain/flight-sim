@@ -13,6 +13,7 @@ import {
   IcosahedronGeometry,
   InstancedBufferAttribute,
   InstancedMesh,
+  type Material,
   Matrix4,
   MeshLambertMaterial,
   MeshStandardMaterial,
@@ -47,8 +48,9 @@ import {
   TOWERS,
   type Tower
 } from '../world/scenery'
-import { lightLevel, nightUniform } from './atmosphere'
+import { horizon, nightUniform, zenith } from './atmosphere'
 import { depthBias } from './logDepth'
+import { Still, still } from './still'
 
 const UP = new Vector3(0, 1, 0)
 const placer = new Object3D()
@@ -121,8 +123,13 @@ const HOUSE_WALL_COLOR = /* glsl */ `
   vec2 inBay = abs(fract(bay) - vec2(0.5, 0.55));
   float houseWindow = step(inBay.x, 0.2) * step(inBay.y, 0.24) * (1.0 - vWall.z);
   // Too far to tell one window from the next, the wall keeps its mean shade
-  houseWindow *= 1.0 - smoothstep(500.0, 1500.0, length(vViewPosition));
+  float houseNear = 1.0 - smoothstep(500.0, 1500.0, length(vViewPosition));
+  houseWindow *= houseNear;
+  // A pale frame round each window, a painted plinth, and the shade under the eaves
+  float houseFrame = step(inBay.x, 0.25) * step(inBay.y, 0.3) * (1.0 - vWall.z) * houseNear;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.79, 0.76), houseFrame * 0.7);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.05, 0.07, 0.09), houseWindow * 0.85);
+  diffuseColor.rgb *= mix(0.6, 1.0, smoothstep(0.0, 0.7, vWall.y)) * (0.92 + 0.08 * vHome);
 `
 const HOUSE_WALL_LIGHT = /* glsl */ `
   #include <emissivemap_fragment>
@@ -154,56 +161,43 @@ function houseWallMaterial() {
 
 /** Clusters of houses, each with a church tower. */
 export function Villages() {
-  const [walls, roofs] = useMemo(() => {
+  const parts = useMemo(() => {
     const random = seededRandom(606)
-    const wallMesh = new InstancedMesh(
+    const pick = (colors: string[]) => colors[Math.floor(random() * colors.length)]
+    const walls = instances(
       new BoxGeometry(1, 1, 1).translate(0, 0.5, 0),
       houseWallMaterial(),
-      HOUSES.length
+      HOUSES,
+      (house, position, scale) => {
+        position.set(house.x, house.y, house.z)
+        scale.set(house.width, house.wallHeight, house.depth)
+        return house.turn
+      },
+      () => pick(WALLS)
     )
-    const roofMesh = new InstancedMesh(
+    const roofs = instances(
       roofGeometry(),
       new MeshStandardMaterial({ roughness: 0.9 }),
-      HOUSES.length
+      HOUSES,
+      (house, position, scale) => {
+        position.set(house.x, house.y + house.wallHeight, house.z)
+        scale.set(house.width * 1.12, house.roofHeight, house.depth * 1.08)
+        return house.turn
+      },
+      () => pick(ROOFS)
     )
-    const matrix = new Matrix4()
-    const position = new Vector3()
-    const scale = new Vector3()
-    const turn = new Quaternion()
-    const color = new Color()
-    HOUSES.forEach((house, i) => {
-      turn.setFromAxisAngle(UP, house.turn)
-      position.set(house.x, house.y, house.z)
-      wallMesh.setMatrixAt(
-        i,
-        matrix.compose(position, turn, scale.set(house.width, house.wallHeight, house.depth))
-      )
-      wallMesh.setColorAt(i, color.set(WALLS[Math.floor(random() * WALLS.length)]))
-      position.y += house.wallHeight
-      roofMesh.setMatrixAt(
-        i,
-        matrix.compose(
-          position,
-          turn,
-          scale.set(house.width * 1.12, house.roofHeight, house.depth * 1.08)
-        )
-      )
-      roofMesh.setColorAt(i, color.set(ROOFS[Math.floor(random() * ROOFS.length)]))
-    })
-    wallMesh.frustumCulled = false
-    roofMesh.frustumCulled = false
-    return [wallMesh, roofMesh]
+    return [
+      ...walls.map(([mesh, houses]) => [mesh, houses, true] as const),
+      ...roofs.map(([mesh, houses]) => [mesh, houses, false] as const)
+    ]
   }, [])
-  const placed = useMemo(
-    () => [[walls, HOUSES, true] as const, [roofs, HOUSES, false] as const],
-    [walls, roofs]
-  )
-  useRuined(placed)
+  useRuined(parts)
   return (
-    <>
-      <primitive object={walls} />
-      <primitive object={roofs} />
-    </>
+    <Still>
+      {parts.map(([mesh]) => (
+        <primitive key={mesh.uuid} object={mesh} />
+      ))}
+    </Still>
   )
 }
 
@@ -513,40 +507,72 @@ const GLASS = [
   '#5f7286',
   '#9fbbdc'
 ]
-// One facade texture covers four window bays across and four floors up
-const BAY = 3.5
+// One facade tile covers four window bays across and four floors up. Glass walls have narrower
+// panes than the windows of a masonry one.
+const BAY = { masonry: 2.9, glass: 1.6 }
 const FLOOR = 3.6
+// Pixels along each side of a facade tile, and of one window in it
+const TILE = 256
+const CELL_SIZE = TILE / 4
 
-/** Draws one 128-pixel facade tile, four bays by four floors, white where the tint shows. */
-function facadeTexture(glass: boolean) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 128
-  canvas.height = 128
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('City facades need a 2D canvas, which this browser refused')
-  const pick = seededRandom(glass ? 31 : 37)
-  ctx.fillStyle = glass ? '#8a96a3' : '#ffffff'
-  ctx.fillRect(0, 0, 128, 128)
+/** Draws a masonry tile: pale walls, and windows with frames, sills, blinds, and shaded tops. */
+function masonryTile(ctx: CanvasRenderingContext2D, pick: () => number) {
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, TILE, TILE)
+  for (let floor = 0; floor < 4; floor++) {
+    // The edge of each floor slab shows as a faint line
+    ctx.fillStyle = '#dcdad4'
+    ctx.fillRect(0, floor * CELL_SIZE, TILE, 3)
+    for (let bay = 0; bay < 4; bay++) {
+      const [x, y] = [bay * CELL_SIZE + 12, floor * CELL_SIZE + 14]
+      ctx.fillStyle = '#c9c7c0'
+      ctx.fillRect(x - 3, y - 3, 46, 41)
+      const shade = Math.floor(pick() * 26)
+      const glass = ctx.createLinearGradient(0, y, 0, y + 34)
+      glass.addColorStop(0, `rgb(${18 + shade}, ${24 + shade}, ${32 + shade})`)
+      glass.addColorStop(1, `rgb(${52 + shade}, ${66 + shade}, ${82 + shade})`)
+      ctx.fillStyle = glass
+      ctx.fillRect(x, y, 40, 34)
+      // Some blinds are part way down
+      if (pick() < 0.45) {
+        ctx.fillStyle = '#75746f'
+        ctx.fillRect(x, y, 40, 6 + pick() * 16)
+      }
+      ctx.fillStyle = '#a9a7a0'
+      ctx.fillRect(x + 19, y, 2, 34)
+      ctx.fillStyle = '#efede8'
+      ctx.fillRect(x - 4, y + 35, 48, 4)
+    }
+  }
+}
+
+/** Draws a curtain wall tile: dark panes between thin mullions, over a band at each floor. */
+function curtainTile(ctx: CanvasRenderingContext2D, pick: () => number) {
   for (let floor = 0; floor < 4; floor++) {
     for (let bay = 0; bay < 4; bay++) {
-      const shade = Math.floor(pick() * 30)
-      if (glass) {
-        // Panes catch the sky unevenly, between light mullions and spandrel bands
-        ctx.fillStyle = `rgb(${120 + shade}, ${134 + shade}, ${150 + shade})`
-        ctx.fillRect(bay * 32 + 2, floor * 32 + 5, 29, 26)
-      } else {
-        ctx.fillStyle = `rgb(${46 + shade}, ${58 + shade}, ${72 + shade})`
-        ctx.fillRect(bay * 32 + 6, floor * 32 + 8, 20, 17)
-      }
+      const shade = Math.floor(pick() * 34)
+      ctx.fillStyle = `rgb(${84 + shade}, ${94 + shade}, ${106 + shade})`
+      ctx.fillRect(bay * CELL_SIZE, floor * CELL_SIZE, CELL_SIZE, CELL_SIZE)
     }
+    ctx.fillStyle = '#6c757e'
+    ctx.fillRect(0, floor * CELL_SIZE, TILE, 14)
   }
-  if (glass) {
-    ctx.fillStyle = '#dfe4e8'
-    for (let line = 0; line < 4; line++) {
-      ctx.fillRect(line * 32, 0, 2, 128)
-      ctx.fillRect(0, line * 32, 128, 4)
-    }
+  ctx.fillStyle = '#d3d9de'
+  for (let line = 0; line < 4; line++) {
+    ctx.fillRect(line * CELL_SIZE, 0, 3, TILE)
+    ctx.fillRect(0, line * CELL_SIZE + 13, TILE, 3)
   }
+}
+
+/** A repeating facade tile, white where the building's tint shows in full. */
+function facadeTexture(glass: boolean) {
+  const canvas = document.createElement('canvas')
+  canvas.width = TILE
+  canvas.height = TILE
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('City facades need a 2D canvas, which this browser refused')
+  if (glass) curtainTile(ctx, seededRandom(31))
+  else masonryTile(ctx, seededRandom(37))
   const texture = new CanvasTexture(canvas)
   texture.colorSpace = SRGBColorSpace
   texture.wrapS = RepeatWrapping
@@ -571,7 +597,7 @@ const FACADE_VERTEX = /* glsl */ `
     #endif
     // Shift the pattern per building so neighbours do not line up
     float shift = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
-    vFacade = vec2(around / ${BAY.toFixed(1)} + floor(shift * 8.0) * 0.25, position.y * size.y / ${(FLOOR * 4).toFixed(1)});
+    vFacade = vec2(around / TILE_WIDTH + floor(shift * 8.0) * 0.25, position.y * size.y / ${(FLOOR * 4).toFixed(1)});
     vRise = position.y * size.y;
     vShift = shift;
   }
@@ -580,14 +606,29 @@ const FACADE_VERTEX = /* glsl */ `
 const FACADE_FRAGMENT = /* glsl */ `
   vec4 facade = texture2D(map, vFacade);
   diffuseColor *= facade;
+  // Rain streaks and the shade of balconies tone the wall in tall soft bands
+  diffuseColor.rgb *= 0.93 + 0.07 * sin(vFacade.x * 2.3 + vShift * 40.0) * sin(vRise * 0.05 + vShift * 9.0);
   // Street level sits in the shade of the buildings across the road
   diffuseColor.rgb *= mix(0.55, 1.0, smoothstep(0.0, 20.0, vRise));
 `
 
 const GLASS_SHEEN = /* glsl */ `
-  // Glass reflects more of the bright sky the more steeply you look across it
-  float facing = abs(dot(normalize(vViewPosition), normal));
-  totalEmissiveRadiance += vec3(0.5, 0.6, 0.72) * (0.12 + 0.5 * pow(max(1.0 - facing, 0.0), 3.0)) * daylight;
+  {
+    // Panes mirror the sky above the horizon and the dim streets below it, more the more
+    // steeply you look across them. Each hangs a hair out of true, which breaks up the image.
+    vec3 look = normalize(vViewPosition);
+    vec2 pane = floor(vFacade * 4.0);
+    vec2 tilt = fract(sin(vec2(dot(pane, vec2(12.9898, 78.233)), dot(pane, vec2(39.35, 11.135)))) * 43758.5453) - 0.5;
+    vec3 mirrored = inverseTransformDirection(reflect(-look, normal), viewMatrix);
+    float up = mirrored.y + tilt.x * 0.018 + sin(vRise * 0.09 + vFacade.x) * 0.01;
+    vec3 sky = mix(horizonColor, zenithColor, clamp(up * 0.9, 0.0, 0.75));
+    vec3 street = horizonColor * vec3(0.26, 0.26, 0.25);
+    // The skyline across the road hides the lowest of the sky from the lower floors
+    float skyline = 0.16 * (1.0 - smoothstep(0.0, 160.0, vRise));
+    vec3 image = mix(street, sky, smoothstep(-0.16, 0.12, up - skyline));
+    float sheen = 0.3 + 0.7 * pow(1.0 - clamp(abs(dot(look, normal)), 0.0, 1.0), 4.0);
+    totalEmissiveRadiance += image * sheen * mix(vec3(1.0), diffuse, 0.4) * (0.25 + 0.75 * window);
+  }
 `
 
 /** At night about one window in three glows, a different set on every building. */
@@ -598,13 +639,16 @@ function windowGlow(glass: boolean) {
     vec4 pane = texture2D(map, vFacade);
     float brightness = dot(pane.rgb, vec3(0.33));
     // Windows are the darker parts of the facade tile; mullions and walls are pale
-    float window = ${glass ? '1.0 - smoothstep(0.72, 0.82, brightness)' : '1.0 - smoothstep(0.45, 0.6, brightness)'};
-    vec2 cell = floor(vFacade * 4.0) + vShift * 97.0;
-    float lit = step(0.64, fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453));
-    vec3 warm = mix(vec3(1.0, 0.78, 0.48), vec3(0.85, 0.9, 1.0), step(0.8, fract(cell.x * 0.37 + cell.y * 0.71)));
-    totalEmissiveRadiance += warm * window * lit * night * 0.8;
+    float window = ${glass ? '1.0 - smoothstep(0.32, 0.5, brightness)' : '1.0 - smoothstep(0.1, 0.24, brightness)'};
+    // An office is several panes wide, and whole floors work late or go dark together
+    vec2 cell = floor(vFacade * vec2(${glass ? '2.0' : '4.0'}, 4.0)) + floor(vShift * 97.0);
+    float room = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+    float late = fract(sin(cell.y * 39.35 + vShift * 11.0) * 43758.5453);
+    float lit = step(${glass ? '0.95 - 0.5 * late' : '0.64'}, room);
+    vec3 warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.95, 0.88, 0.76), step(0.75, fract(room * 7.3)));
+    totalEmissiveRadiance += warm * window * lit * night * ${glass ? '(0.05 + 0.3 * pow(fract(room * 17.7), 2.0))' : '(0.16 + 0.5 * fract(room * 17.7))'};
+    ${glass ? GLASS_SHEEN : ''}
   }
-  ${glass ? 'GLASS_SHEEN_HERE' : ''}
 `
 }
 
@@ -612,27 +656,26 @@ function windowGlow(glass: boolean) {
 function facadeMaterial(glass: boolean, round: boolean) {
   const material = new MeshStandardMaterial({
     map: facadeTexture(glass),
-    roughness: glass ? 0.35 : 0.85,
-    metalness: glass ? 0.25 : 0
+    roughness: glass ? 0.22 : 0.85,
+    metalness: glass ? 0.2 : 0
   })
-  material.defines = round ? { ROUND: '' } : {}
+  const wide = (glass ? BAY.glass : BAY.masonry) * 4
+  material.defines = { TILE_WIDTH: wide.toFixed(1), ...(round ? { ROUND: '' } : {}) }
   material.onBeforeCompile = shader => {
     const varyings = 'varying vec2 vFacade;\nvarying float vRise;\nvarying float vShift;'
     shader.uniforms.night = nightUniform
-    shader.uniforms.daylight = lightLevel
+    shader.uniforms.horizonColor = { value: horizon }
+    shader.uniforms.zenithColor = { value: zenith }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${varyings}`)
       .replace('#include <begin_vertex>', FACADE_VERTEX)
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\n${varyings}\nuniform float night;\nuniform float daylight;`
+        `#include <common>\n${varyings}\nuniform float night;\nuniform vec3 horizonColor;\nuniform vec3 zenithColor;`
       )
       .replace('#include <map_fragment>', FACADE_FRAGMENT)
-      .replace(
-        '#include <emissivemap_fragment>',
-        windowGlow(glass).replace('GLASS_SHEEN_HERE', GLASS_SHEEN)
-      )
+      .replace('#include <emissivemap_fragment>', windowGlow(glass))
   }
   material.customProgramCacheKey = () => `facade-${glass}-${round}`
   return material
@@ -654,7 +697,7 @@ const ROOF_COLOR = /* glsl */ `
       : vRoofSeed < 0.62 ? vec3(0.36, 0.35, 0.33)
       : vRoofSeed < 0.82 ? vec3(0.13, 0.135, 0.145)
       : vRoofSeed < 0.93 ? vec3(0.3, 0.2, 0.15)
-      : vec3(0.11, 0.2, 0.08);
+      : vec3(0.12, 0.155, 0.075);
     float near = 1.0 - smoothstep(900.0, 2600.0, length(vViewPosition));
     // A pale parapet runs around the edge
     float inset = min(vRoofHalf.x - abs(vRoof.x), vRoofHalf.y - abs(vRoof.y));
@@ -716,29 +759,45 @@ const placeVector = new Vector3()
 const placeScale = new Vector3()
 const placeTurn = new Quaternion()
 
-/** One instanced mesh holding `items`, each placed by `place` and tinted by `tint`. */
-function instances<T>(
+// Scenery is drawn in squares of the map this many metres wide, so the renderer skips every
+// one out of view
+const REGION = 8000
+
+/** Things on the map sorted into the squares they stand in. */
+function byRegion<T extends { x: number; z: number }>(items: readonly T[]) {
+  const regions = new Map<string, T[]>()
+  for (const item of items) {
+    const key = `${Math.floor(item.x / REGION)} ${Math.floor(item.z / REGION)}`
+    const region = regions.get(key)
+    if (region) region.push(item)
+    else regions.set(key, [item])
+  }
+  return [...regions.values()]
+}
+
+/**
+ * Instanced meshes holding `items`, one for each region of the map they stand in, each item
+ * placed by `place` and tinted by `tint`.
+ */
+function instances<T extends { x: number; z: number }>(
   geometry: BufferGeometry,
-  material:
-    | MeshStandardMaterial
-    | MeshLambertMaterial
-    | (MeshStandardMaterial | MeshLambertMaterial)[],
-  items: T[],
+  material: Material | Material[],
+  items: readonly T[],
   place: (item: T, position: Vector3, scale: Vector3) => number,
   tint: (item: T) => string
 ) {
-  const mesh = new InstancedMesh(geometry, material, Math.max(items.length, 1))
-  mesh.count = items.length
   const color = new Color()
-  items.forEach((item, i) => {
-    const turn = place(item, placePosition, placeScale)
-    placeTurn.setFromAxisAngle(UP, turn)
-    mesh.setMatrixAt(i, placeMatrix.compose(placePosition, placeTurn, placeScale))
-    mesh.setColorAt(i, color.set(tint(item)))
+  return byRegion(items).map(region => {
+    const mesh = new InstancedMesh(geometry, material, region.length)
+    region.forEach((item, i) => {
+      const turn = place(item, placePosition, placeScale)
+      placeTurn.setFromAxisAngle(UP, turn)
+      mesh.setMatrixAt(i, placeMatrix.compose(placePosition, placeTurn, placeScale))
+      mesh.setColorAt(i, color.set(tint(item)))
+    })
+    mesh.computeBoundingSphere()
+    return [still(mesh), region] as const
   })
-  // Instances spread over the whole map, so the default bounds would cull them wrongly
-  mesh.frustumCulled = false
-  return [mesh, items] as const
 }
 
 /**
@@ -824,7 +883,7 @@ function useRuined(parts: Placed) {
 function streetTexture(plan: (typeof CITY_PLANS)[number]) {
   const { city, blocks } = plan
   const canvas = document.createElement('canvas')
-  const scale = 1024 / Math.max(city.length, city.width)
+  const scale = 1536 / Math.max(city.length, city.width)
   canvas.width = Math.round(city.width * scale)
   canvas.height = Math.round(city.length * scale)
   const ctx = canvas.getContext('2d')
@@ -987,22 +1046,22 @@ export function Cities() {
       () => PARK_GREENS[Math.floor(random() * PARK_GREENS.length)]
     )
     // Buildings throw up dust as they fall. Spires, crowns, and trees go down with them.
+    const falling = (parts: ReturnType<typeof instances>, dust: boolean): Placed =>
+      parts.map(([mesh, items]) => [mesh, items, dust] as const)
     return [
-      [...concrete, true],
-      [...glass, true],
-      [...round, true],
-      [...spires, false],
-      [...crowns, false],
-      [...trees, false]
-    ] as const
+      ...[concrete, glass, round].flatMap(parts => falling(parts, true)),
+      ...[spires, crowns, trees].flatMap(parts => falling(parts, false))
+    ]
   }, [])
   useRuined(meshes)
   const streets = useMemo(() => CITY_PLANS.map(streetTexture), [])
   return (
     <>
-      {meshes.map(([mesh]) => (
-        <primitive key={mesh.uuid} object={mesh} />
-      ))}
+      <Still>
+        {meshes.map(([mesh]) => (
+          <primitive key={mesh.uuid} object={mesh} />
+        ))}
+      </Still>
       {CITY_PLANS.map(({ city }, i) => (
         <mesh
           key={city.name}

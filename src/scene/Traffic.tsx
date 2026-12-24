@@ -7,6 +7,7 @@ import { finRoot, tailplaneHeight } from '../sim/aircraft'
 import { airlinerParts } from './airliner'
 import { nightUniform } from './atmosphere'
 import { paintedParts, placedParts, strutGeometry, wheelGeometry } from './shapes'
+import { still } from './still'
 
 const DARK = '#1e2226'
 const METAL = '#c9cdd2'
@@ -108,24 +109,39 @@ function buildAirliner(craft: OtherAircraft) {
       PAINTED
     )
   )
+  // The parts keep their places on the aircraft, wherever it goes
+  for (const part of aircraft.children) {
+    part.updateMatrix()
+    part.matrixAutoUpdate = false
+  }
   return { craft, aircraft, gear, skin: parts.skin }
 }
 
 /** Draws the airliners that fly their own routes and the ones parked at the gates. */
 export function TrafficAircraft() {
   const fleet = useMemo(
-    () => [...game.traffic.flying, ...game.traffic.parked].map(buildAirliner),
+    () => [
+      ...game.traffic.flying.map(craft => ({ ...buildAirliner(craft), parked: false })),
+      ...game.traffic.parked.map(craft => {
+        const built = buildAirliner(craft)
+        built.aircraft.position.copy(craft.position)
+        built.aircraft.quaternion.copy(craft.orientation)
+        still(built.aircraft)
+        return { ...built, parked: true }
+      })
+    ],
     []
   )
   useFrame(({ camera }) => {
-    for (const { craft, aircraft, gear, skin } of fleet) {
+    for (const { craft, aircraft, gear, skin, parked } of fleet) {
       aircraft.visible =
         craft.visible && craft.position.distanceToSquared(camera.position) < RANGE ** 2
       if (!aircraft.visible) continue
+      skin.emissiveIntensity = nightUniform.value
+      if (parked) continue
       aircraft.position.copy(craft.position)
       aircraft.quaternion.copy(craft.orientation)
       gear.visible = !craft.airborne
-      skin.emissiveIntensity = nightUniform.value
     }
   })
   return fleet.map(({ aircraft }) => <primitive key={aircraft.uuid} object={aircraft} />)

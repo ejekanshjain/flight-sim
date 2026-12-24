@@ -55,7 +55,7 @@ export const SKY_GLSL = /* glsl */ `
  * lends distant ground a blue cast, as it does on a fine day, then the haze closes in.
  * Fog and rain are too thick for the blue to show.
  */
-const hazeBlend = (color: string, distance: string, hazeColor: string) => /* glsl */ `
+export const hazeBlend = (color: string, distance: string, hazeColor: string) => /* glsl */ `
   // At the rim of a surface seen edge-on, the distance handed to a pixel can come out
   // hugely negative. Its size keeps the result finite there.
   float hazeReach = abs(${distance});
@@ -64,6 +64,19 @@ const hazeBlend = (color: string, distance: string, hazeColor: string) => /* gls
   float airLight = (1.0 - exp(-hazeReach * fogDensity * 0.9)) * clearAir * 0.34;
   vec3 airColor = dot(${hazeColor}, vec3(0.3, 0.55, 0.15)) * vec3(0.56, 0.76, 1.1);
   ${color} = mix(mix(${color}, airColor, airLight), ${hazeColor}, hazeShare);
+`
+
+/**
+ * GLSL: the colour of the haze along a view direction. Toward the sun it takes the sun's own
+ * light, as the sky just above the horizon does, so land and sea melt into a sunset. Needs
+ * `sunGlow` and `sunDirection` uniforms.
+ */
+export const SUNLIT_HAZE_GLSL = /* glsl */ `
+  vec3 sunlitHaze(vec3 haze, vec3 direction) {
+    float sun = max(dot(direction, sunDirection), 0.0);
+    float near = sun * sun * sun;
+    return haze * (1.0 + near * near * 0.14) + sunGlow * (near * 1.7 + 0.2);
+  }
 `
 
 /** GLSL: blends a colour into the haze by distance, matching the scene fog. */
@@ -84,3 +97,30 @@ ShaderChunk.fog_fragment = /* glsl */ `
     #endif
   #endif
 `
+
+/** Changes a piece of one of the renderer's own shaders, or fails loudly if it has moved on. */
+function patchChunk(name: keyof typeof ShaderChunk, from: string, to: string) {
+  if (!ShaderChunk[name].includes(from)) {
+    throw new Error(`The renderer's ${name} shader has changed, so its lighting cannot be sped up`)
+  }
+  ShaderChunk[name] = ShaderChunk[name].replace(from, to)
+}
+
+// The landing light and the flash of an explosion are off nearly always, yet the renderer
+// works out how every pixel would reflect them. These skip a lamp that does not reach.
+for (const light of ['pointLight', 'spotLight']) {
+  const info = `get${light[0].toUpperCase()}${light.slice(1)}Info( ${light}, geometryPosition, directLight );`
+  const [before, after] = ShaderChunk.lights_fragment_begin.split(info)
+  if (after === undefined) throw new Error(`The renderer no longer lights with ${light} this way`)
+  const shine = after.replace(
+    'RE_Direct( directLight',
+    'if ( directLight.visible ) RE_Direct( directLight'
+  )
+  ShaderChunk.lights_fragment_begin = before + info + shine
+}
+// Likewise the mirror image of the sky, on materials that do not mirror one
+patchChunk(
+  'lights_fragment_end',
+  '#if defined( RE_IndirectSpecular )',
+  '#if defined( RE_IndirectSpecular ) && defined( USE_ENVMAP )'
+)

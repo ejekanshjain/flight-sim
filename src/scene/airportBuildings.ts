@@ -554,15 +554,15 @@ function frameOf(strip: Strip, y: number) {
 }
 
 /**
- * The buildings of every airport as two meshes, painted walls and roofs, and glass, plus
+ * The buildings of each airport as two meshes, painted walls and roofs, and glass, plus
  * one mesh of small things for each airport: service gear, trucks, parked cars, masts, and
  * aerials. Buildings stand on the footprints in the airport data, which the aircraft
  * collide with. Nothing collides with the small things, which show only from close by.
  */
 export function airportBuildings() {
-  const solid: BufferGeometry[] = []
-  const glass: BufferGeometry[] = []
-  const details = AIRPORTS.map((airport, index) => {
+  return AIRPORTS.map((airport, index) => {
+    const solid: BufferGeometry[] = []
+    const glass: BufferGeometry[] = []
     const random = seededRandom(1200 + index)
     const livery = LIVERIES[index % LIVERIES.length]
     const apron = airport.aprons[0]
@@ -598,9 +598,14 @@ export function airportBuildings() {
       const place = frameOf(park, airport.elevation)
       for (const car of parkedCars(park, random)) small.push(car.applyMatrix4(place))
     }
-    return { x: airport.x, z: airport.z, geometry: mergeGeometries(small) }
+    return {
+      x: airport.x,
+      z: airport.z,
+      solid: mergeGeometries(solid),
+      glass: glass.length > 0 ? mergeGeometries(glass) : null,
+      details: mergeGeometries(small)
+    }
   })
-  return { solid: mergeGeometries(solid), glass: mergeGeometries(glass), details }
 }
 
 const GLASS_PARS = /* glsl */ `

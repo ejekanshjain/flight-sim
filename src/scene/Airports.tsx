@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber'
-import { type ReactNode, useMemo, useRef } from 'react'
+import { Fragment, type ReactNode, useMemo, useRef } from 'react'
 import {
   BufferAttribute,
   BufferGeometry,
@@ -10,7 +10,7 @@ import {
   DataTexture,
   DoubleSide,
   DstColorFactor,
-  type Group,
+  Group,
   LinearFilter,
   LinearMipmapLinearFilter,
   MeshLambertMaterial,
@@ -138,7 +138,9 @@ const PAVEMENT_COLOR = /* glsl */ `
     vec4 fine = texture2D(detailMap, vPaved * 0.067);
     // Loose grit shows only from close by, so the lookup is skipped beyond that
     float grit = 0.5;
-    if (span < 160.0) grit = textureGrad(detailMap, vPaved * 0.9, dFdx(vPaved) * 0.9, dFdy(vPaved) * 0.9).a;
+    vec2 paveDx = dFdx(vPaved);
+    vec2 paveDy = dFdy(vPaved);
+    if (span < 160.0) grit = textureLod(detailMap, vPaved * 0.9, 0.5 * log2(max(dot(paveDx, paveDx), dot(paveDy, paveDy)) + 1e-9) + 8.85).a;
     // Lines thinner than a pixel fade out instead of shimmering
     float sharp = 1.0 - smoothstep(250.0, 1100.0, span);
     #if defined(PAVED_RUNWAY)
@@ -749,6 +751,7 @@ function doorOf(shape: AirlinerShape, position: Vector3, orientation: Quaternion
 function JetBridge({ stand, base, terminal }: { stand: Stand; base: number; terminal: Strip }) {
   const arm = useRef<Group>(null)
   const cab = useRef<Group>(null)
+  const placed = useRef(false)
   const { pivot, folded, tip, docked } = useMemo(() => {
     const forward = new Vector3(Math.sin(stand.heading), 0, -Math.cos(stand.heading))
     const left = new Vector3(-Math.cos(stand.heading), 0, -Math.sin(stand.heading))
@@ -770,7 +773,9 @@ function JetBridge({ stand, base, terminal }: { stand: Stand; base: number; term
     }
   }, [stand, base, terminal])
 
-  useFrame((_, delta) => {
+  useFrame(({ camera }, delta) => {
+    // Too far away to be drawn, so it need not move
+    if (camera.position.distanceToSquared(pivot) > SMALL_THINGS_RANGE ** 2 * 1.5) return
     const { sim, pilot } = game
     let target = docked ?? folded
     const { shape } = sim.spec
@@ -778,8 +783,11 @@ function JetBridge({ stand, base, terminal }: { stand: Stand; base: number; term
     if (shape.type === 'airliner' && here && sim.groundSpeed < 0.2 && pilot.controls.parkingBrake) {
       target = doorOf(shape, sim.position, sim.orientation, door)
     }
-    tip.lerp(target, 1 - Math.exp(-delta * 1.1))
     if (!arm.current || !cab.current) return
+    // Once it has reached its place it stays there until the aircraft moves
+    if (placed.current && tip.distanceToSquared(target) < 1e-6) return
+    placed.current = true
+    tip.lerp(target, 1 - Math.exp(-delta * 1.1))
     arm.current.lookAt(tip)
     arm.current.scale.z = pivot.distanceTo(tip)
     cab.current.position.copy(tip)
@@ -858,13 +866,18 @@ const SMALL_THINGS_RANGE = 8000
 // Parked cars, service gear, and masts show from this far
 const DETAIL_RANGE = 4500
 
+const skip = () => {}
+
 /** Shows its children only while the camera is within `range` metres of a place on the map. */
 function Near(props: { x: number; z: number; range: number; children: ReactNode }) {
   const group = useRef<Group>(null)
   useFrame(({ camera }) => {
     if (!group.current) return
     const distance = Math.hypot(camera.position.x - props.x, camera.position.z - props.z)
-    group.current.visible = distance < props.range
+    const visible = distance < props.range
+    group.current.visible = visible
+    // Hidden things keep still, instead of having their places worked out for every frame
+    group.current.updateMatrixWorld = visible ? Group.prototype.updateMatrixWorld : skip
   })
   return <group ref={group}>{props.children}</group>
 }
@@ -943,7 +956,7 @@ export function Airports() {
       material.roughness = 0.95 - 0.5 * wet
     }
   })
-  const buildings = useMemo(() => ({ ...airportBuildings(), ...buildingMaterials() }), [])
+  const buildings = useMemo(() => ({ airports: airportBuildings(), ...buildingMaterials() }), [])
   const pools = useMemo(floodlightPools, [])
   useFrame(() => {
     pools.material.visible = nightUniform.value > 0.01
@@ -973,14 +986,17 @@ export function Airports() {
         <meshLambertMaterial color={WHITE_PAINT} {...depthBias(LAYER.paint)} />
       </mesh>
       <mesh geometry={pools.geometry} material={pools.material} />
-      <mesh geometry={buildings.solid} material={buildings.painted} castShadow receiveShadow />
-      <mesh geometry={buildings.glass} material={buildings.glazed} />
       <mesh geometry={fence.geometry} material={fence.material} />
       <mesh geometry={signs.geometry} material={signs.material} />
-      {buildings.details.map(detail => (
-        <Near key={`${detail.x} ${detail.z}`} x={detail.x} z={detail.z} range={DETAIL_RANGE}>
-          <mesh geometry={detail.geometry} material={buildings.painted} />
-        </Near>
+      {/* One set of meshes per airport, so those out of view are skipped */}
+      {buildings.airports.map(({ x, z, solid, glass, details }) => (
+        <Fragment key={`${x} ${z}`}>
+          <mesh geometry={solid} material={buildings.painted} castShadow receiveShadow />
+          {glass && <mesh geometry={glass} material={buildings.glazed} />}
+          <Near x={x} z={z} range={DETAIL_RANGE}>
+            <mesh geometry={details} material={buildings.painted} />
+          </Near>
+        </Fragment>
       ))}
       {AIRPORTS.map(airport => (
         <group key={airport.name}>

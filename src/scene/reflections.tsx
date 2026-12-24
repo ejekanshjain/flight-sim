@@ -13,8 +13,9 @@ import {
   Vector3,
   type WebGLRenderTarget
 } from 'three'
-import { horizon, SUN_DIRECTION, sunGlow, zenith } from './atmosphere'
+import { clearSkyUniform, cloudLight, horizon, SUN_DIRECTION, sunGlow, zenith } from './atmosphere'
 import { environment } from './environment'
+import { detailTexture } from './textures'
 
 // Every material that mirrors the sky, and the picture of the sky they share
 const materials = new Set<MeshStandardMaterial>()
@@ -45,6 +46,9 @@ const FRAGMENT = /* glsl */ `
   uniform vec3 groundColor;
   uniform vec3 sunGlow;
   uniform vec3 sunDirection;
+  uniform vec3 daylight;
+  uniform float clearSky;
+  uniform sampler2D detailMap;
   varying vec3 vDirection;
   void main() {
     vec3 direction = normalize(vDirection);
@@ -54,6 +58,11 @@ const FRAGMENT = /* glsl */ `
     vec3 below = mix(horizonColor * 0.8, groundColor, smoothstep(0.0, 0.35, -up));
     vec3 color = mix(below, above, smoothstep(-0.02, 0.02, up));
     float sun = max(dot(direction, sunDirection), 0.0);
+    // Broken cloud above and patches of land below give paint and metal something to mirror
+    vec2 above2 = direction.xz / (abs(up) + 0.25);
+    float cloud = smoothstep(0.48, 0.72, texture2D(detailMap, above2 * 0.22 + 0.3).b);
+    color = mix(color, daylight * 0.95, cloud * smoothstep(0.03, 0.25, up) * 0.6 * clearSky);
+    color *= 1.0 - 0.45 * smoothstep(0.45, 0.65, texture2D(detailMap, above2 * 0.3).a) * smoothstep(0.02, 0.2, -up);
     color += (horizonColor * 0.6 + sunGlow) * pow(sun, 6.0) * 0.5;
     gl_FragColor = vec4(color, 1.0);
   }
@@ -80,7 +89,10 @@ export function Reflections() {
         horizonColor: { value: horizon },
         groundColor: { value: environment.ground },
         sunGlow: { value: sunGlow },
-        sunDirection: { value: SUN_DIRECTION }
+        sunDirection: { value: SUN_DIRECTION },
+        daylight: cloudLight,
+        clearSky: clearSkyUniform,
+        detailMap: { value: detailTexture }
       },
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
